@@ -1,0 +1,13 @@
+# Xcode / build 产物
+build/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+*.dSYM
+
+# 系统文件
+.DS_Store
+
+# 本地日志与本机构建配置
+*.log
+.build.local
