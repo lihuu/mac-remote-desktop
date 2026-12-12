@@ -135,13 +135,6 @@ xcodebuild test -project MacRemoteDesktop.xcodeproj -scheme MacRemoteDesktop -de
 
 ---
 
-## 七、后续规划
-
-- **跨网与弱网传输（UDP）**：基于当前 IP 直连能力（可配合 Tailscale / WireGuard 等三层组网跨网连接），后续计划引入 UDP 视频传输路径、FEC / NACK 抗丢包以及面向公网窄带宽的更低码率 / 动态码率（ABR）档位（跨网场景建议开启菜单栏「加密传输（AES-GCM）」）。
-- **Developer ID 签名与公证**：后续启用 Apple Developer 账号并验证开启 Hardened Runtime 的兼容性后，计划提供已公证的正式分发包。
-
----
-
-## 八、开源协议
+## 七、开源协议
 
 本项目基于 [MIT License](./LICENSE) 开源。
