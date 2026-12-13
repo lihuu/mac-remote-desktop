@@ -561,6 +561,9 @@ private struct DiscoveryView: View {
 
 private struct StreamingView: View {
     @EnvironmentObject private var app: AppState
+    @State private var loginUser = ""
+    @State private var loginPassword = ""
+    @State private var loginDomain = ""
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
@@ -578,6 +581,48 @@ private struct StreamingView: View {
                 )
                 .background(Color.black)
                 .zIndex(0)
+            }
+
+            // 被控端停在 Windows 登录界面：在这里输入账号密码完成登录
+            if app.clientLoginRequired {
+                VStack(spacing: 12) {
+                    Text("登录 Windows")
+                        .font(.headline)
+                    Text("被控端停在登录界面，账号密码只经过加密控制通道")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                    TextField("账号", text: $loginUser)
+                        .textFieldStyle(.roundedBorder)
+                    SecureField("密码", text: $loginPassword)
+                        .textFieldStyle(.roundedBorder)
+                    TextField("域（本机账号留空）", text: $loginDomain)
+                        .textFieldStyle(.roundedBorder)
+                    if let error = app.clientLoginError {
+                        Text(error)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .multilineTextAlignment(.center)
+                    }
+                    Button {
+                        app.submitClientLogin(user: loginUser,
+                                              password: loginPassword,
+                                              domain: loginDomain)
+                    } label: {
+                        if app.clientLoginInFlight {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Text("登录")
+                        }
+                    }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(app.clientLoginInFlight || loginUser.isEmpty || loginPassword.isEmpty)
+                }
+                .padding(20)
+                .frame(width: 320)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .shadow(radius: 24)
+                .zIndex(20)
             }
 
             if app.fileTransfer.isDraggingOver {

@@ -1,0 +1,10 @@
+{
+  "fps": 0,
+  "bitrate_mbps": 0,
+  "vdd": {
+    "enabled": true,
+    "resolution": "auto",
+    "refresh_hz": 0,
+    "scale_percent": 0
+  }
+}

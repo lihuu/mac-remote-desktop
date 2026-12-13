@@ -128,6 +128,12 @@ final class ClientSession: @unchecked Sendable {
     var onDisconnected: ((String?) -> Void)?
     var onReconnecting: ((String) -> Void)?
     var onCursorShape: ((NSCursor?) -> Void)?
+    /// 被控端把光标烧进视频时回调 true：主控端要隐藏本地光标，避免出现两个指针。
+    var onCursorInVideo: ((Bool) -> Void)?
+    /// 被控端停在登录界面时回调 true；登录结果回调 (成功, 错误信息)。
+    var onSecureDesktop: ((Bool) -> Void)?
+    var onLoginResult: ((Bool, String?) -> Void)?
+    private(set) var remoteCursorInVideo = false
     var onFileTransferState: ((FileTransferState) -> Void)?
     var onPairingPrompt: ((ClientPairingPrompt?) -> Void)?
     var onPairingError: ((String?) -> Void)?
@@ -241,7 +247,7 @@ final class ClientSession: @unchecked Sendable {
     private var cachedConfigSignature: Data?
     private var remoteWidth = 0
     private var remoteHeight = 0
-    private var clientScreenInfo: (width: Int, height: Int, scale: Double)?
+    private var clientScreenInfo: (width: Int, height: Int, scale: Double, refreshHz: Int)?
     private var constantFPS = false
     private var viewportPaused = false
     private var cachedDisplayHz: Double = 0
@@ -465,6 +471,11 @@ final class ClientSession: @unchecked Sendable {
                     self.displayLayer?.sampleBufferRenderer.flush()
                     self.currentRemoteCursor = nil
                     self.onCursorShape?(nil)
+                    // 断线后先恢复本地光标；重连成功会由新的 hello 再决定是否隐藏。
+                    if self.remoteCursorInVideo {
+                        self.remoteCursorInVideo = false
+                        self.onCursorInVideo?(false)
+                    }
                     self.onReconnecting?(statusText)
                 }
 
@@ -507,6 +518,10 @@ final class ClientSession: @unchecked Sendable {
             self.displayLayer?.sampleBufferRenderer.flush()
             self.currentRemoteCursor = nil
             self.onCursorShape?(nil)
+            if self.remoteCursorInVideo {
+                self.remoteCursorInVideo = false
+                self.onCursorInVideo?(false)
+            }
             self.onDisconnected?(message)
         }
     }
@@ -613,10 +628,19 @@ final class ClientSession: @unchecked Sendable {
         }
     }
 
-    func updateClientScreen(width: Int, height: Int, scale: Double) {
+    /// 登录界面阶段：把账号密码发过去，由被控端调用 LogonUser 完成会话登录。
+    func submitLogin(user: String, password: String, domain: String) {
+        var message = ControlMessage(type: Msg.login)
+        message.loginUser = user
+        message.loginPassword = password
+        message.loginDomain = domain.isEmpty ? nil : domain
+        send(message)
+    }
+
+    func updateClientScreen(width: Int, height: Int, scale: Double, refreshHz: Int) {
         guard width > 0, height > 0 else { return }
         queue.async {
-            self.clientScreenInfo = (width, height, scale)
+            self.clientScreenInfo = (width, height, scale, refreshHz)
             if self.control != nil {
                 self.sendClientInfoOnQueue()
             }
@@ -665,6 +689,7 @@ final class ClientSession: @unchecked Sendable {
         msg.pixelWidth = info.width
         msg.pixelHeight = info.height
         msg.scale = info.scale
+        msg.refreshHz = info.refreshHz
         msg.constantFPS = constantFPS
         if viewportPaused {
             msg.streamPaused = true
@@ -837,6 +862,21 @@ final class ClientSession: @unchecked Sendable {
 
         switch message.type {
         case Msg.hello:
+            // remoteCursorInVideo 在 main 线程读写：makeNSView 会在主线程读它补初值，
+            // 这里统一切主线程赋值 + 回调，避免视图挂载时读到半更新的状态。
+            if let secure = message.secureDesktop {
+                MRDLog.log("client: hello secureDesktop=\(secure)")
+                DispatchQueue.main.async { [weak self] in
+                    self?.onSecureDesktop?(secure)
+                }
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let embedded = message.cursorInVideo,
+                      self.remoteCursorInVideo != embedded else { return }
+                self.remoteCursorInVideo = embedded
+                MRDLog.log("client: hello cursorInVideo=\(embedded)，本地光标\(embedded ? "隐藏（用视频内光标）" : "显示")")
+                self.onCursorInVideo?(embedded)
+            }
             guard let host = message.host, let port = message.udpPort else { return }
             let name = message.name ?? host
             let filePort = message.filePort
@@ -867,6 +907,14 @@ final class ClientSession: @unchecked Sendable {
             // 假设往返对称：被控端时钟 ≈ 本机时钟 + offset
             clockOffset = Double(hostTime) + rtt / 2 - Double(now)
             clockSynced = true
+
+        case Msg.loginResult:
+            let ok = message.loginOk ?? false
+            let error = message.loginError
+            MRDLog.log("client: loginResult ok=\(ok) error=\(error ?? "-")")
+            DispatchQueue.main.async { [weak self] in
+                self?.onLoginResult?(ok, error)
+            }
 
         case Msg.hostStats:
             // 被控端每 0.5s 广播一条积压遥测；缺字段（旧版本）时保留上次已知值

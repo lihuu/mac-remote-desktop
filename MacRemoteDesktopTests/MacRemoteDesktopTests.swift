@@ -933,6 +933,49 @@ final class MacRemoteDesktopTests: XCTestCase {
         XCTAssertNil(view.remoteCursor)
     }
 
+    /// embedded 模式隐藏本地光标依赖一张"可栅格化"的透明位图。
+    /// 裸 `NSImage(size:)` 没有 representation、tiffRepresentation 为 nil，AppKit 会回落成箭头，
+    /// 于是本地光标和视频里烧进去的光标同时可见（两个鼠标）。
+    func testInvisibleCursorIsValidTransparentBitmap() throws {
+        let cursor = RemoteCanvasView.makeInvisibleCursor()
+        XCTAssertEqual(cursor.hotSpot, .zero)
+        XCTAssertEqual(cursor.image.size, NSSize(width: 32, height: 32))
+
+        let rep = try XCTUnwrap(
+            cursor.image.representations.compactMap { $0 as? NSBitmapImageRep }.first
+        )
+        XCTAssertEqual(rep.pixelsWide, 32)
+        XCTAssertEqual(rep.pixelsHigh, 32)
+        XCTAssertTrue(rep.hasAlpha)
+
+        let bitmap = try XCTUnwrap(rep.bitmapData)
+        for y in 0..<rep.pixelsHigh {
+            for x in 0..<rep.pixelsWide {
+                let alpha = bitmap[y * rep.bytesPerRow + x * 4 + 3]
+                XCTAssertEqual(alpha, 0, "alpha 必须为 0（\(x),\(y)）")
+            }
+        }
+
+        // 位图有效，光标才不会被 AppKit 静默替换成系统箭头。
+        XCTAssertNotNil(cursor.image.tiffRepresentation)
+    }
+
+    func testHelloCursorInVideoDecodingAndLegacyAbsence() throws {
+        // 与 Rust 被控端 `hello.cursorInVideo` 的序列化字段名保持一致（camelCase）。
+        let embedded = #"{"type":"hello","host":"10.0.0.2","udpPort":59101,"cursorInVideo":true}"#
+            .data(using: .utf8)!
+        let decoded = try JSONDecoder().decode(ControlMessage.self, from: embedded)
+        XCTAssertEqual(decoded.cursorInVideo, true)
+
+        let localCursor = #"{"type":"hello","host":"10.0.0.2","udpPort":59101,"cursorInVideo":false}"#
+            .data(using: .utf8)!
+        XCTAssertEqual(try JSONDecoder().decode(ControlMessage.self, from: localCursor).cursorInVideo, false)
+
+        // 旧版被控端不带该字段：保持 nil，客户端不能凭猜测隐藏光标。
+        let legacy = #"{"type":"hello","host":"192.168.1.2","udpPort":59101}"#.data(using: .utf8)!
+        XCTAssertNil(try JSONDecoder().decode(ControlMessage.self, from: legacy).cursorInVideo)
+    }
+
     func testStreamTuningStoreShowStatsOverlayDefaultsTrueAndPersists() {
         let suiteName = "com.macrd.stats.tests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!

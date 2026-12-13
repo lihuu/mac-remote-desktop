@@ -31,6 +31,8 @@ enum Msg {
     static let keyframe = "keyframe"          // 请求一个 IDR
     static let streamTuning = "streamTuning"  // 运行期切换强制满帧等体验开关
     static let clipboard = "clipboard"        // 双向共享剪贴板（文本 / PNG 图片）
+    static let login = "login"                // 主控端 → 被控端：登录界面提交账号密码
+    static let loginResult = "loginResult"    // 被控端 → 主控端：登录结果
     static let cursorShape = "cursorShape"    // 被控端 → 主控端：同步远端系统光标形状（PNG + 逻辑尺寸 + 热点）
     static let hostStats = "hostStats"        // 被控端 → 主控端：采集/编码积压遥测（每 0.5s 一条，广播）
 }
@@ -65,6 +67,15 @@ struct ControlMessage: Codable {
     var pixelWidth: Int?    // 主控端显示器目标像素宽
     var pixelHeight: Int?   // 主控端显示器目标像素高
     var scale: Double?      // 主控端 backingScaleFactor（如 2.0）
+    var refreshHz: Int?     // 主控端画布所在屏的刷新率（Hz），被控端据此设虚拟屏刷新率
+    var cursorInVideo: Bool? // true = 被控端把光标烧进了视频（主控端应隐藏本地光标）
+    // 登录界面阶段：主控端提交账号密码，被控端用 LogonUser 完成登录（不注入安全桌面）
+    var secureDesktop: Bool?
+    var loginUser: String?
+    var loginPassword: String?
+    var loginDomain: String?
+    var loginOk: Bool?
+    var loginError: String?
     var constantFPS: Bool?  // true = 画面静止时也按目标刷新率补发重复帧
     var streamPaused: Bool? // true = 主控端窗口不可见/最小化，暂停采集编码省电
     var clipboardText: String?
