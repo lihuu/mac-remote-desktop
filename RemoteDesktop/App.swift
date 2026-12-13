@@ -892,6 +892,11 @@ final class AppState: ObservableObject, @unchecked Sendable {
     @Published var codecPreset: CodecPreset = CodecPreset.saved
     @Published var waitingForPermission = false
     @Published var uncoalescedMouse: Bool
+    /// 被控端停在 Windows 登录界面：需要用户在客户端里填账号密码。
+    @Published var clientLoginRequired = false
+    @Published var clientLoginError: String?
+    @Published var clientLoginInFlight = false
+
     @Published var constantFPS: Bool
     @Published var captureSystemHotkeys: Bool
     @Published var showStatsOverlay: Bool
@@ -1432,6 +1437,9 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 self.clientPairingPrompt = nil
                 self.clientPairingError = nil
                 self.fileTransfer = FileTransferState()
+                self.clientLoginRequired = false
+                self.clientLoginError = nil
+                self.clientLoginInFlight = false
                 if let message { self.errorText = message }
                 if self.mode == .client, self.activeClient != nil, self.browser == nil {
                     self.startDiscovery()
@@ -1451,6 +1459,23 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 self?.clientPairingError = errorMsg
             }
         }
+        session.onSecureDesktop = { [weak self] needed in
+            Task { @MainActor [weak self] in
+                self?.clientLoginRequired = needed
+                if needed { self?.clientLoginError = nil }
+            }
+        }
+        session.onLoginResult = { [weak self] ok, error in
+            Task { @MainActor [weak self] in
+                self?.clientLoginInFlight = false
+                if ok {
+                    self?.clientLoginRequired = false
+                    self?.clientLoginError = nil
+                } else {
+                    self?.clientLoginError = error ?? "登录失败"
+                }
+            }
+        }
         session.onTrustedPeersChanged = { [weak self] in
             Task { @MainActor [weak self] in
                 self?.refreshTrustedPeers()
@@ -1458,6 +1483,14 @@ final class AppState: ObservableObject, @unchecked Sendable {
         }
         activeClient = session
         startDiscovery()
+    }
+
+    /// 登录界面：把账号密码交给被控端做交互式登录（不注入安全桌面）。
+    func submitClientLogin(user: String, password: String, domain: String) {
+        guard let session = activeClient else { return }
+        clientLoginInFlight = true
+        clientLoginError = nil
+        session.submitLogin(user: user, password: password, domain: domain)
     }
 
     func setUncoalescedMouse(_ enabled: Bool) {

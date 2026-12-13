@@ -441,6 +441,8 @@ final class RemoteCanvasView: NSView {
 
     private var trackingAreaRef: NSTrackingArea?
     private(set) var remoteCursor: NSCursor?
+    /// 远端把光标烧进了视频：隐藏本地光标（否则会看到两个指针）。
+    private var remoteCursorInVideo = false
     private var windowObservers: [NSObjectProtocol] = []
     private var workspaceObservers: [NSObjectProtocol] = []
     private var hasPromptedAccessibility = false
@@ -566,6 +568,8 @@ final class RemoteCanvasView: NSView {
             startRefreshLink()
             evaluateViewportVisibility()
             session?.syncClipboardNow()
+            // hello 可能早于视图挂窗到达（那时 invalidateCursorRects 无效），挂窗后补一次。
+            refreshCursorRects()
         } else {
             retryTapTimer?.invalidate()
             retryTapTimer = nil
@@ -582,6 +586,8 @@ final class RemoteCanvasView: NSView {
             MainActor.assumeIsolated {
                 self?.syncSystemHotkeyTap()
                 self?.session?.syncClipboardNow()
+                // 切回本 App / 本窗口重新变 key 时 AppKit 会重置成系统箭头，必须重新铺 cursor rects。
+                self?.refreshCursorRects()
             }
         }
         let onDeactivate: @Sendable (Notification) -> Void = { [weak self] _ in
@@ -596,6 +602,8 @@ final class RemoteCanvasView: NSView {
             MainActor.assumeIsolated {
                 self?.syncSystemHotkeyTap()
                 self?.evaluateViewportVisibility()
+                // 切 Space / 进出全屏后窗口会重建 cursor rects，embedded 的透明光标要重新挂上。
+                self?.refreshCursorRects()
             }
         }
         let onVisibility: @Sendable (Notification) -> Void = { [weak self] _ in
@@ -609,6 +617,7 @@ final class RemoteCanvasView: NSView {
                 self.reportScreenResolution(for: window)
                 self.session?.invalidateDisplayHz()
                 self.beginRefreshSamplingWindow()
+                self.refreshCursorRects()
             }
         }
 
@@ -800,7 +809,9 @@ final class RemoteCanvasView: NSView {
         let scale = Double(screen.backingScaleFactor)
         let width = Int((screen.frame.width * screen.backingScaleFactor).rounded())
         let height = Int((screen.frame.height * screen.backingScaleFactor).rounded())
-        session?.updateClientScreen(width: width, height: height, scale: scale)
+        // 画布所在屏的实际刷新率（ProMotion 上限），被控端用它决定虚拟屏刷新率。
+        let refreshHz = screen.maximumFramesPerSecond
+        session?.updateClientScreen(width: width, height: height, scale: scale, refreshHz: refreshHz)
     }
 
     // MARK: 追踪区域（移动事件）
@@ -816,17 +827,89 @@ final class RemoteCanvasView: NSView {
                                   userInfo: nil)
         addTrackingArea(area)
         trackingAreaRef = area
-        window?.invalidateCursorRects(for: self)
+        refreshCursorRects()
+    }
+
+    /// 被控端把光标烧进视频时，隐藏本地光标（用全透明光标占位）。
+    ///
+    /// 关键：不能用裸的 `NSImage(size:)`——它只有画布尺寸、没有任何 bitmap representation，
+    /// AppKit 无法把这样的图栅格化成光标，`NSCursor(image:hotSpot:)` 会静默回落到系统箭头，
+    /// 于是本地光标照样可见，和视频里烧进去的那个光标形成"两个鼠标"。
+    /// 必须显式挂一张全零 alpha 的位图（SDL/Flutter 的 invisible cursor 也是这个做法）。
+    static let invisibleCursor: NSCursor = makeInvisibleCursor()
+
+    /// 32×32、alpha 全 0 的透明光标，供 embedded 模式隐藏本地光标。
+    static func makeInvisibleCursor() -> NSCursor {
+        let side = 32
+        let image = NSImage(size: NSSize(width: side, height: side))
+        if let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: side,
+            pixelsHigh: side,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: side * 4,
+            bitsPerPixel: 32
+        ) {
+            if let bitmap = rep.bitmapData {
+                memset(bitmap, 0, rep.bytesPerRow * rep.pixelsHigh)
+            }
+            image.addRepresentation(rep)
+        }
+        return NSCursor(image: image, hotSpot: .zero)
+    }
+
+    func updateRemoteCursorInVideo(_ embedded: Bool) {
+        guard remoteCursorInVideo != embedded else {
+            refreshCursorRects()
+            return
+        }
+        remoteCursorInVideo = embedded
+        refreshCursorRects()
     }
 
     func updateRemoteCursor(_ cursor: NSCursor?) {
         remoteCursor = cursor
-        window?.invalidateCursorRects(for: self)
+        refreshCursorRects()
+    }
+
+    /// 重算 cursor rects；若指针此刻已经停在画布内，AppKit 不会等下一次鼠标移动才换光标，
+    /// 这里主动 set 一次，保证 embedded 开关（含重连后 hello 再下发）立即生效。
+    private func refreshCursorRects() {
+        guard let window else { return }
+        window.invalidateCursorRects(for: self)
+        let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        guard window.isKeyWindow, NSApp.isActive, bounds.contains(point) else { return }
+        if remoteCursorInVideo {
+            Self.invisibleCursor.set()
+        } else if let remoteCursor {
+            remoteCursor.set()
+        }
+    }
+
+    /// cursor rect 命中时 AppKit 会发 cursorUpdate；SwiftUI 重建 cursor rects 后也能靠它兜底。
+    override func cursorUpdate(with event: NSEvent) {
+        guard remoteCursorInVideo || remoteCursor != nil else {
+            super.cursorUpdate(with: event)
+            return
+        }
+        if remoteCursorInVideo {
+            Self.invisibleCursor.set()
+        } else if let remoteCursor {
+            remoteCursor.set()
+        }
     }
 
     override func resetCursorRects() {
         super.resetCursorRects()
-        if let remoteCursor {
+        if remoteCursorInVideo {
+            // embedded 模式铺满整个画布（含 resizeAspect 黑边）：黑边里也不留系统箭头，
+            // 否则视频内光标被夹在边缘时，会和黑边上的本地箭头同屏，看起来仍是两个鼠标。
+            addCursorRect(bounds, cursor: Self.invisibleCursor)
+        } else if let remoteCursor {
             addCursorRect(videoRect(), cursor: remoteCursor)
         }
     }
@@ -1041,6 +1124,10 @@ struct CanvasView: NSViewRepresentable {
         session.onCursorShape = { [weak view] cursor in
             view?.updateRemoteCursor(cursor)
         }
+        session.onCursorInVideo = { [weak view] embedded in
+            view?.updateRemoteCursorInVideo(embedded)
+        }
+        view.updateRemoteCursorInVideo(session.remoteCursorInVideo)
         view.updateRemoteCursor(session.currentRemoteCursor)
         if let displayLayer = view.displayLayer {
             session.attach(layer: displayLayer)
@@ -1065,7 +1152,10 @@ struct CanvasView: NSViewRepresentable {
         nsView.hotkeyCapture.stop()
         nsView.onControl = nil
         nsView.updateRemoteCursor(nil)
+        // 退出推流时恢复本地光标，避免透明光标残留到下一屏。
+        nsView.updateRemoteCursorInVideo(false)
         coordinator.onCursorShape = nil
+        coordinator.onCursorInVideo = nil
         coordinator.detach()
     }
 }

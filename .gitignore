@@ -8,6 +8,10 @@ xcuserdata/
 # 系统文件
 .DS_Store
 
+# Rust / Windows host
+windows-host/target/
+**/*.rs.bk
+
 # 本地日志、临时工作树与本机构建/凭据配置
 *.log
 .build.local
@@ -16,3 +20,6 @@ xcuserdata/
 .env.*
 *.p12
 *.mobileprovision
+
+# Rust profiling artifacts
+*.profraw
