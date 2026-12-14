@@ -138,3 +138,53 @@ xcodebuild test -project MacRemoteDesktop.xcodeproj -scheme MacRemoteDesktop -de
 ## 七、开源协议
 
 本项目基于 [MIT License](./LICENSE) 开源。
+
+---
+
+## Windows 被控端（Rust）——在 `windows-host` 分支
+
+本仓库有两个长期分支，按语言/平台分开维护：
+
+| 分支 | 内容 | 语言 |
+|---|---|---|
+| `main` | macOS 客户端 + 被控端（本目录） | Swift（原生框架） |
+| `windows-host` | Windows 被控端 + `docs/protocol/` 协议规范 | Rust |
+
+Windows 端刻意不合并进 `main`：两套系统底层完全不同（ScreenCaptureKit vs WGC、
+VideoToolbox vs Media Foundation、CGEvent vs SendInput），共用的只有协议。
+
+### 拿到 Windows 端代码
+
+```bash
+# 方式一：单独克隆那个分支
+git clone -b windows-host https://github.com/lihuu/mac-remote-desktop.git mrd-windows
+
+# 方式二：在当前仓库旁边挂一个 worktree（推荐，两边可以同时改）
+git worktree add ../mrd-windows windows-host
+```
+
+切过去之后，`windows-host/README.md` 里有完整的构建、运行、配置说明，要点：
+
+```bash
+cd windows-host
+cargo test --workspace            # 协议单测（macOS 上也能跑）
+cargo build --release             # Windows 上构建被控端
+./build.sh / ./deploy.sh          # 本机/远端部署（见 windows-host/README.md）
+```
+
+被控端启动示例（Windows）：
+
+```
+mrd-host.exe --trust-all --fps 60            # 直接采集物理屏
+mrd-host.exe --vdd-policy auto|on|off        # 虚拟屏三态开关
+mrd-service.exe --install                    # 可选：系统服务（登录界面采集）
+```
+
+配置在 `%LOCALAPPDATA%\MacRemoteDesktop\host.json`，字段见
+`windows-host/crates/mrd-host/assets/host.example.json`。
+
+### 已知限制
+
+- Windows 的**登录界面只能看、不能操作**：安全桌面禁止 `SendInput`，需要签名的凭据提供程序
+  （TeamViewer 路线）或 UIAccess 才能突破，暂未实现。日常用法是到机器前登录一次、并关闭自动锁屏。
+- 详细记录见 `windows-host/README.md` 的"无人值守"一节。
