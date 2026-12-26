@@ -5,24 +5,28 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 REMOTE_HOSTS="${*:-macmini}"
-APP_PATH="/Applications/MacRemoteDesktop.app"
+APP_PATH="/Applications/Hatch.app"
+LEGACY_APP_PATH="/Applications/MacRemoteDesktop.app"
 BUNDLE_ID="com.macrd.remotedesktop"
 LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 
 quit_local_app() {
-  if pgrep -x MacRemoteDesktop >/dev/null 2>&1; then
+  if pgrep -x Hatch >/dev/null 2>&1 || pgrep -x MacRemoteDesktop >/dev/null 2>&1; then
     osascript -e "tell application id \"$BUNDLE_ID\" to quit" >/dev/null 2>&1 || true
     for _ in $(seq 1 15); do
-      pgrep -x MacRemoteDesktop >/dev/null 2>&1 || return 0
+      if ! pgrep -x Hatch >/dev/null 2>&1 && ! pgrep -x MacRemoteDesktop >/dev/null 2>&1; then
+        return 0
+      fi
       sleep 0.2
     done
+    pkill -x Hatch >/dev/null 2>&1 || true
     pkill -x MacRemoteDesktop >/dev/null 2>&1 || true
     sleep 0.3
   fi
 }
 
 LOCAL_WAS_RUNNING=0
-if pgrep -x MacRemoteDesktop >/dev/null 2>&1; then
+if pgrep -x Hatch >/dev/null 2>&1 || pgrep -x MacRemoteDesktop >/dev/null 2>&1; then
   LOCAL_WAS_RUNNING=1
 fi
 
@@ -32,26 +36,27 @@ codesign --verify --deep --strict "$APP_PATH"
 
 if [ "$LOCAL_WAS_RUNNING" -eq 1 ]; then
   open -a "$APP_PATH"
-  echo "已重启本机 MacRemoteDesktop"
+  echo "已重启本机 Hatch"
 fi
 
-STAGE_DIR="$(mktemp -d /tmp/MacRemoteDesktop-deploy.XXXXXX)"
-STAGE_ZIP="$STAGE_DIR/MacRemoteDesktop.zip"
+STAGE_DIR="$(mktemp -d /tmp/Hatch-deploy.XXXXXX)"
+STAGE_ZIP="$STAGE_DIR/Hatch.zip"
 trap '/usr/bin/trash "$STAGE_DIR" >/dev/null 2>&1 || true' EXIT
 ditto -c -k --keepParent "$APP_PATH" "$STAGE_ZIP"
 
 for host in $REMOTE_HOSTS; do
   echo "==> 部署到远端主机：$host"
-  REMOTE_TMP_ZIP="/tmp/MacRemoteDesktop-deploy-$$.zip"
-  REMOTE_STAGE_DIR="/tmp/MacRemoteDesktop-stage-$$"
+  REMOTE_TMP_ZIP="/tmp/Hatch-deploy-$$.zip"
+  REMOTE_STAGE_DIR="/tmp/Hatch-stage-$$"
   ssh "$host" "cat > '$REMOTE_TMP_ZIP'" < "$STAGE_ZIP"
-  ssh "$host" bash -s -- "$REMOTE_TMP_ZIP" "$REMOTE_STAGE_DIR" "$APP_PATH" "$BUNDLE_ID" "$LSREGISTER" <<'EOF'
+  ssh "$host" bash -s -- "$REMOTE_TMP_ZIP" "$REMOTE_STAGE_DIR" "$APP_PATH" "$LEGACY_APP_PATH" "$BUNDLE_ID" "$LSREGISTER" <<'EOF'
 set -euo pipefail
 REMOTE_TMP_ZIP="$1"
 REMOTE_STAGE_DIR="$2"
 APP_PATH="$3"
-BUNDLE_ID="$4"
-LSREGISTER="$5"
+LEGACY_APP_PATH="$4"
+BUNDLE_ID="$5"
+LSREGISTER="$6"
 
 UID_NUM="$(id -u)"
 LAUNCH_AGENTS_DIR="$HOME/Library/LaunchAgents"
@@ -70,27 +75,36 @@ trap cleanup EXIT
 
 mkdir -p "$REMOTE_STAGE_DIR" "$LAUNCH_AGENTS_DIR" "$LOGS_DIR"
 ditto -x -k "$REMOTE_TMP_ZIP" "$REMOTE_STAGE_DIR"
-codesign --verify --deep --strict "$REMOTE_STAGE_DIR/MacRemoteDesktop.app"
+codesign --verify --deep --strict "$REMOTE_STAGE_DIR/Hatch.app"
 
 # 若已存在 LaunchAgent，先 bootout，防止替换期间 KeepAlive 立刻拉起旧二进制
 launchctl bootout "gui/$UID_NUM/$BUNDLE_ID" >/dev/null 2>&1 || true
 
-if pgrep -x MacRemoteDesktop >/dev/null 2>&1; then
+if pgrep -x Hatch >/dev/null 2>&1 || pgrep -x MacRemoteDesktop >/dev/null 2>&1; then
   osascript -e "tell application id \"$BUNDLE_ID\" to quit" >/dev/null 2>&1 || true
   for _ in $(seq 1 15); do
-    pgrep -x MacRemoteDesktop >/dev/null 2>&1 || break
+    if ! pgrep -x Hatch >/dev/null 2>&1 && ! pgrep -x MacRemoteDesktop >/dev/null 2>&1; then
+      break
+    fi
     sleep 0.2
   done
+  if pgrep -x Hatch >/dev/null 2>&1; then
+    pkill -x Hatch >/dev/null 2>&1 || true
+    sleep 0.3
+  fi
   if pgrep -x MacRemoteDesktop >/dev/null 2>&1; then
     pkill -x MacRemoteDesktop >/dev/null 2>&1 || true
     sleep 0.3
   fi
 fi
 
+if [ -e "$LEGACY_APP_PATH" ]; then
+  /usr/bin/trash "$LEGACY_APP_PATH"
+fi
 if [ -e "$APP_PATH" ]; then
   /usr/bin/trash "$APP_PATH"
 fi
-ditto "$REMOTE_STAGE_DIR/MacRemoteDesktop.app" "$APP_PATH"
+ditto "$REMOTE_STAGE_DIR/Hatch.app" "$APP_PATH"
 codesign --verify --deep --strict "$APP_PATH"
 if [ -x "$LSREGISTER" ]; then
   "$LSREGISTER" -f "$APP_PATH" >/dev/null 2>&1 || true
@@ -117,7 +131,7 @@ cat > "$PLIST_PATH" <<PLIST
 	<string>Interactive</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>$APP_PATH/Contents/MacOS/MacRemoteDesktop</string>
+		<string>$APP_PATH/Contents/MacOS/Hatch</string>
 	</array>
 	<key>RunAtLoad</key>
 	<true/>
@@ -135,7 +149,7 @@ chmod 644 "$PLIST_PATH"
 launchctl bootstrap "gui/$UID_NUM" "$PLIST_PATH"
 launchctl kickstart -k "gui/$UID_NUM/$BUNDLE_ID" >/dev/null 2>&1 || true
 sleep 1
-pgrep -x MacRemoteDesktop >/dev/null 2>&1
+pgrep -x Hatch >/dev/null 2>&1
 echo "远端已更新、启用自启与 KeepAlive 保活并启动：$APP_PATH"
 EOF
 done

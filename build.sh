@@ -20,10 +20,10 @@ if [ -z "$IDENTITY" ]; then
   echo "⚠️ 未检测到有效的 Apple 签名证书，回退到 ad-hoc 签名 (-)"
 fi
 
-xcodebuild -project MacRemoteDesktop.xcodeproj -scheme MacRemoteDesktop \
+xcodebuild -project Hatch.xcodeproj -scheme Hatch \
   -configuration Release -derivedDataPath build ARCHS=arm64 ONLY_ACTIVE_ARCH=NO build
 
-APP="build/Build/Products/Release/MacRemoteDesktop.app"
+APP="build/Build/Products/Release/Hatch.app"
 codesign --force --sign "$IDENTITY" "$APP"
 if [ "$IDENTITY" != "-" ]; then
   echo "已签名： $(codesign -dvv "$APP" 2>&1 | grep TeamIdentifier)"
@@ -34,9 +34,12 @@ fi
 if [ -e /Applications/MacRemoteDesktop.app ]; then
   /usr/bin/trash /Applications/MacRemoteDesktop.app
 fi
-ditto "$APP" /Applications/MacRemoteDesktop.app
+if [ -e /Applications/Hatch.app ]; then
+  /usr/bin/trash /Applications/Hatch.app
+fi
+ditto "$APP" /Applications/Hatch.app
 LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 if [ -x "$LSREGISTER" ]; then
-  "$LSREGISTER" -f /Applications/MacRemoteDesktop.app >/dev/null 2>&1 || true
+  "$LSREGISTER" -f /Applications/Hatch.app >/dev/null 2>&1 || true
 fi
-echo "已安装到 /Applications/MacRemoteDesktop.app"
+echo "已安装到 /Applications/Hatch.app"

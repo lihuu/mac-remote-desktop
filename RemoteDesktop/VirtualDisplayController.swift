@@ -176,7 +176,7 @@ final class VirtualDisplayController: ObservableObject {
             let currentStatus = launchManager.status
             launchAtLogin = currentStatus == .enabled
             if enabled && currentStatus == .requiresApproval {
-                lastError = "请在「系统设置 → 通用 → 登录项」中允许 Mac Remote Desktop 开机自启"
+                lastError = "请在「系统设置 → 通用 → 登录项」中允许 Hatch 开机自启"
             } else {
                 lastError = nil
             }

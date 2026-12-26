@@ -42,7 +42,7 @@ private struct HomeView: View {
     var body: some View {
         VStack(spacing: 36) {
             VStack(spacing: 10) {
-                Text("Mac Remote Desktop")
+                Text("Hatch")
                     .font(.system(size: 38, weight: .bold, design: .rounded))
                 Text("局域网 · HEVC 硬编硬解 · 端到端低延迟 · \(Config.appVersionLabel)")
                     .font(.headline)
@@ -51,14 +51,14 @@ private struct HomeView: View {
 
             HStack(spacing: 24) {
                 ModeCard(title: "被控端",
-                         subtitle: "共享这台 Mac 的屏幕与键鼠",
+                         subtitle: "共享本机的屏幕与键鼠",
                          icon: "display",
                          tint: .blue) {
                     app.beginHost()
                 }
 
                 ModeCard(title: "主控端",
-                         subtitle: "搜索并控制局域网内的 Mac",
+                         subtitle: "搜索并控制局域网内的 Mac / Windows",
                          icon: "rectangle.on.rectangle",
                          tint: .green) {
                     app.beginClient()
@@ -148,7 +148,7 @@ private struct HostPanel: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Label("macOS 要求「屏幕录制」权限才能真正采集画面", systemImage: "lock.shield")
                         .font(.callout.weight(.medium))
-                    Text("点下面第一个按钮会打开设置页；把 Mac Remote Desktop 的开关打开即可（这一步需要 Touch ID 或密码，系统限制）。回到这里点「重试」就自动开始推流。")
+                    Text("点下面第一个按钮会打开设置页；把 Hatch 的开关打开即可（这一步需要 Touch ID 或密码，系统限制）。回到这里点「重试」就自动开始推流。")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)

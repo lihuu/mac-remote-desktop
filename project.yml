@@ -1,4 +1,4 @@
-name: MacRemoteDesktop
+name: Hatch
 options:
   bundleIdPrefix: com.macrd
   deploymentTarget:
@@ -7,7 +7,7 @@ options:
   groupSortPosition: top
 
 targets:
-  MacRemoteDesktop:
+  Hatch:
     type: application
     platform: macOS
     sources:
@@ -15,8 +15,8 @@ targets:
     info:
       path: RemoteDesktop/Info.plist
       properties:
-        CFBundleName: MacRemoteDesktop
-        CFBundleDisplayName: Mac Remote Desktop
+        CFBundleName: Hatch
+        CFBundleDisplayName: Hatch
         CFBundleShortVersionString: "0.9"
         CFBundleVersion: "18"
         CFBundlePackageType: APPL
@@ -25,7 +25,7 @@ targets:
         LSUIElement: true
         NSHighResolutionCapable: true
         # —— 本地网络 / Bonjour 权限说明（macOS 15+ 首次运行会弹窗）——
-        NSLocalNetworkUsageDescription: "需要访问本地网络，用于发现并连接局域网内的另一台 Mac。"
+        NSLocalNetworkUsageDescription: "需要访问本地网络，用于发现并连接局域网内的其他设备。"
         NSBonjourServices:
           - _macrd._tcp
     settings:
@@ -45,13 +45,13 @@ targets:
         SWIFT_STRICT_CONCURRENCY: minimal
         OTHER_LDFLAGS: "-framework ScreenCaptureKit"
 
-  MacRemoteDesktopTests:
+  HatchTests:
     type: bundle.unit-test
     platform: macOS
     sources:
       - path: MacRemoteDesktopTests
     dependencies:
-      - target: MacRemoteDesktop
+      - target: Hatch
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.macrd.remotedesktop.tests

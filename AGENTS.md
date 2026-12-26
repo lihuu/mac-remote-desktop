@@ -4,7 +4,7 @@ This file provides guidance to coding agents working in this repository. It is t
 
 ## 项目是什么
 
-纯原生 Swift 的 macOS 局域网远程桌面：同一个 App 既做被控端（Host）也做主控端（Client）。无第三方运行时依赖，核心框架为 ScreenCaptureKit / VideoToolbox / Network.framework / AVSampleBufferDisplayLayer / CGEvent，虚拟屏用私有 CGVirtualDisplay。
+**Hatch**（原名 *Mac Remote Desktop*）：纯原生编写的跨平台局域网远程桌面（macOS 端在本分支，Swift 原生；Windows 被控端在 `windows-host` 分支，Rust）。macOS 端同一个 App 既做被控端（Host）也做主控端（Client），无第三方运行时依赖，核心框架为 ScreenCaptureKit / VideoToolbox / Network.framework / AVSampleBufferDisplayLayer / CGEvent，虚拟屏用私有 CGVirtualDisplay。底层保留 `com.macrd.remotedesktop` Bundle ID、`_macrd._tcp` Bonjour 与既有线协议，以确保 TCC 权限与 Windows 端无痛兼容。
 
 - 菜单栏常驻（`LSUIElement = true`），主窗口按需用 `NSWindow` + `NSHostingController` 创建，关闭后退回纯菜单栏。
 - macOS 14+；`SWIFT_VERSION 5.0`、`SWIFT_STRICT_CONCURRENCY minimal`；App Sandbox 与 Hardened Runtime 均关闭（全局 `CGEvent` 注入、监听端口、私有 `CGVirtualDisplay` 都依赖这一点）。
@@ -15,7 +15,7 @@ This file provides guidance to coding agents working in this repository. It is t
 
 ```bash
 # 打开工程
-open MacRemoteDesktop.xcodeproj
+open Hatch.xcodeproj
 
 # 改动 project.yml 或增删源文件后，重新生成工程与 Info.plist
 xcodegen generate
@@ -27,29 +27,29 @@ xcodegen generate
 ./deploy.sh
 
 # 仅构建
-xcodebuild -project MacRemoteDesktop.xcodeproj -scheme MacRemoteDesktop \
+xcodebuild -project Hatch.xcodeproj -scheme Hatch \
   -configuration Debug -destination 'platform=macOS' build
 
-# 全部单元测试（113 个，约 1 秒）
-xcodebuild test -project MacRemoteDesktop.xcodeproj -scheme MacRemoteDesktop \
+# 全部单元测试（约 1 秒）
+xcodebuild test -project Hatch.xcodeproj -scheme Hatch \
   -destination 'platform=macOS'
 
 # 单个测试
-xcodebuild test -project MacRemoteDesktop.xcodeproj -scheme MacRemoteDesktop \
+xcodebuild test -project Hatch.xcodeproj -scheme Hatch \
   -destination 'platform=macOS' \
-  -only-testing:MacRemoteDesktopTests/MacRemoteDesktopTests/testShouldApplyModeDetectsRefreshRateChange
+  -only-testing:HatchTests/MacRemoteDesktopTests/testShouldApplyModeDetectsRefreshRateChange
 ```
 
 - `./build.sh` 默认自动选用本机第一张有效的 `Apple Development` / `Developer ID Application` 证书（也可用 `MRD_SIGN_IDENTITY` 或 `.build.local` 固定指定），然后把旧 app 移进废纸篓并 `ditto` 到 `/Applications`。**不要在日常开发时改成 ad-hoc 签名**：TCC（屏幕录制/辅助功能）和 SMAppService 登录项按签名识别，重新 ad-hoc 签名会让既有授权失效。
-- `./deploy.sh` 会在每次功能/修复完成后把同一个固定签名包安装到本机 `/Applications/MacRemoteDesktop.app` 并通过 `ssh macmini` 同步替换远端被控机 `/Applications/MacRemoteDesktop.app`，同时维护远端 `~/Library/LaunchAgents/com.macrd.remotedesktop.plist`（Aqua 会话开机自启 + `KeepAlive` 崩溃自动拉起保活），避免协议或功能改动后双端版本不一致。
+- `./deploy.sh` 会在每次功能/修复完成后把同一个固定签名包安装到本机 `/Applications/Hatch.app` 并通过 `ssh macmini` 同步替换远端被控机 `/Applications/Hatch.app`，同时维护远端 `~/Library/LaunchAgents/com.macrd.remotedesktop.plist`（Aqua 会话开机自启 + `KeepAlive` 崩溃自动拉起保活），避免协议或功能改动后双端版本不一致。
 - **开发交付标准流程**：改完代码后依次执行 `xcodegen generate`（若改了 `project.yml` 或增删文件）→ `xcodebuild test` → `git commit` & `git push` → `./deploy.sh`，部署完成后再提醒用户可直接实机测试。
-- 测试挂在自动生成的 `MacRemoteDesktop` scheme 的 test action 下；仓库没有共享 `.xcscheme`，`-scheme MacRemoteDesktopTests` 并不存在（归档计划里出现过，别照抄）。
+- 测试挂在自动生成的 `Hatch` scheme 的 test action 下；仓库没有共享 `.xcscheme`，`-scheme HatchTests` 并不存在（归档计划里出现过，别照抄）。
 
 ## 运行与调试
 
 - `MRD_MODE=host|client`：启动即进入对应模式并打开主窗口；`MRD_HOST=ip[:port]` 让 client 模式启动后自动直连；`MRD_AUTOCONNECT=1` 让 client 自动连接 Bonjour 发现的第一个主机。
 - 日志同时进 `os.Logger`、stdout 和 `~/Library/Logs/MacRemoteDesktop.log`（`MRDLog`）。排查权限、端口、连接问题先 tail 这个文件。
-- 单机自测：`open -n /Applications/MacRemoteDesktop.app` 开两个实例，一个选被控端、一个选主控端；网络走回环，延迟数据仅供参考。
+- 单机自测：`open -n /Applications/Hatch.app` 开两个实例，一个选被控端、一个选主控端；网络走回环，延迟数据仅供参考。
 
 ## 架构
 

@@ -1,7 +1,7 @@
 import XCTest
 import AppKit
 import CoreGraphics
-@testable import MacRemoteDesktop
+@testable import Hatch
 
 /// 确定性 SplitMix64 伪随机数生成器：保证所有 Property Test 100% 可复现。
 private struct SeededRNG: RandomNumberGenerator {

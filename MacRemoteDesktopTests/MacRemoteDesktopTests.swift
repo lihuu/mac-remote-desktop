@@ -6,7 +6,7 @@ import CoreAudio
 import AVFoundation
 import ScreenCaptureKit
 import CryptoKit
-@testable import MacRemoteDesktop
+@testable import Hatch
 
 private final class MockVirtualDisplayManager: VirtualDisplayManaging {
     struct ModeCall: Equatable {
@@ -1406,8 +1406,8 @@ final class MacRemoteDesktopTests: XCTestCase {
         let t0 = Date(timeIntervalSince1970: 1_700_000_000)
 
         var lines: [String] = []
-        XCTAssertFalse(PairingCLI.handle(arguments: ["MacRemoteDesktop"], store: store) { lines.append($0) })
-        XCTAssertTrue(PairingCLI.handle(arguments: ["MacRemoteDesktop", "--pairing-code"], store: store) { lines.append($0) })
+        XCTAssertFalse(PairingCLI.handle(arguments: ["Hatch"], store: store) { lines.append($0) })
+        XCTAssertTrue(PairingCLI.handle(arguments: ["Hatch", "--pairing-code"], store: store) { lines.append($0) })
         XCTAssertEqual(lines.count, 2)
         XCTAssertTrue(lines[0].contains("临时配对码："))
         XCTAssertTrue(store.hasActiveCode())

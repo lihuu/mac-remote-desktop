@@ -1,6 +1,6 @@
-# Mac Remote Desktop
+# Hatch
 
-纯原生 Swift 编写的 macOS 局域网 / 雷雳直连超低延迟远程桌面：一个 App 同时包含**被控端**（Host）与**主控端**（Client），零第三方运行时依赖。
+原名 *Mac Remote Desktop*。纯原生编写的跨平台局域网 / 雷雳直连超低延迟远程桌面：macOS 端（本分支，Swift 原生）同一个 App 同时包含**被控端**（Host）与**主控端**（Client），零第三方运行时依赖；Windows 被控端（Rust）位于 `windows-host` 分支。
 
 核心技术栈：`ScreenCaptureKit` + `VideoToolbox`（HEVC / Apple ProRes）+ `Metal` + `Network.framework` + `AVSampleBufferDisplayLayer` + `AVAudioEngine` + `CryptoKit` + `CGEvent` + `CGVirtualDisplay`。
 
@@ -45,7 +45,7 @@
 ```text
 mac-remote-desktop/
 ├── project.yml                      # XcodeGen 工程描述（增删文件或改配置后执行 xcodegen generate）
-├── MacRemoteDesktop.xcodeproj/      # 已生成的 Xcode 工程
+├── Hatch.xcodeproj/                 # 已生成的 Xcode 工程
 ├── build.sh                         # Release 构建 + 固定开发证书签名 + 安装到 /Applications
 ├── deploy.sh                        # 构建并同步部署到本机与远端 macmini（含 LaunchAgent 保活）
 ├── docs/                            # 架构审计与交接文档
@@ -89,19 +89,19 @@ Bonjour 广播服务类型为 `_macrd._tcp`（只广播控制端口，其余端�
 - 本项目目前**未做 Apple 公证（Notarization），也未上架 App Store**，定位为源码自编译 / 个人双机使用。
 - **不要直接拷贝未签名或 ad-hoc 签名的构建分发给别人**：未公证的 `.app` 在其他 Mac 上直接下载运行会被 Gatekeeper 拦截，且每次 ad-hoc 重编都会改变 CDHash，导致「屏幕录制 / 辅助功能 / 登录项」权限失效。
 - **推荐用法**：用 Xcode 或 `./build.sh` 配合你自己的 **Apple Development 证书**在本地源码编译并签名（`build.sh` 会自动选用本机有效的开发证书，或通过 `MRD_SIGN_IDENTITY` / `.build.local` 指定；无证书时回退 ad-hoc 签名 `-`）。
-- 若直接运行未公证的手动构建包，首次打开前可在终端执行 `xattr -cr /Applications/MacRemoteDesktop.app` 清除隔离属性。
+- 若直接运行未公证的手动构建包，首次打开前可在终端执行 `xattr -cr /Applications/Hatch.app` 清除隔离属性。
 
 ### 常用命令
 
 ```bash
 # 1. 打开工程开发调试
-open MacRemoteDesktop.xcodeproj
+open Hatch.xcodeproj
 
 # 2. 修改 project.yml 或增删 Swift 文件后重建工程
 xcodegen generate
 
 # 3. 运行全部单元测试（113 个）
-xcodebuild test -project MacRemoteDesktop.xcodeproj -scheme MacRemoteDesktop -destination 'platform=macOS'
+xcodebuild test -project Hatch.xcodeproj -scheme Hatch -destination 'platform=macOS'
 
 # 4. 本机 Release 构建 + 固定证书签名 + 安装到 /Applications
 ./build.sh
@@ -123,7 +123,7 @@ xcodebuild test -project MacRemoteDesktop.xcodeproj -scheme MacRemoteDesktop -de
 - `MRD_MODE=host|client`：启动即进入对应模式并自动打开主窗口。
 - `MRD_HOST=ip[:port]`：`client` 模式下自动直连指定主机；`MRD_AUTOCONNECT=1` 自动连接 Bonjour 发现的首台主机。
 - 运行日志同时输出到统一日志与 `~/Library/Logs/MacRemoteDesktop.log`（含每 5 秒一条的 `stats:` 帧率/分位延迟/音频水位摘要）。
-- 单机自测：`open -n /Applications/MacRemoteDesktop.app` 开两个实例即可通过回环自连测试（本机回环不会触发被控端自动静音）。
+- 单机自测：`open -n /Applications/Hatch.app` 开两个实例即可通过回环自连测试（本机回环不会触发被控端自动静音）。
 
 ---
 

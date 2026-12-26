@@ -46,7 +46,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
-        newWindow.title = "Mac Remote Desktop"
+        newWindow.title = "Hatch"
         newWindow.minSize = NSSize(width: 1000, height: 680)
         // 手动创建的 NSWindow 默认不含 .fullScreenPrimary，会导致左上角绿灯显示为「+」缩放而不是原生全屏
         newWindow.collectionBehavior.insert(.fullScreenPrimary)
@@ -495,7 +495,7 @@ private struct MenuBarContentView: View {
             onOpenMainWindow()
         }
 
-        Button("退出 Mac Remote Desktop") {
+        Button("退出 Hatch") {
             NSApplication.shared.terminate(nil)
         }
         .keyboardShortcut("q")
