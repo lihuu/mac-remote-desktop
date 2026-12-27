@@ -158,6 +158,14 @@ impl Config {
         Some(base.join("MacRemoteDesktop").join("host.json"))
     }
 
+    /// 默认日志文件路径：和配置文件同目录的 `host.log`；`MRD_HOST_LOG` 可覆盖。
+    pub fn default_log_path() -> Option<PathBuf> {
+        if let Some(path) = std::env::var_os("MRD_HOST_LOG") {
+            return Some(PathBuf::from(path));
+        }
+        Some(Self::default_config_path()?.with_file_name("host.log"))
+    }
+
     /// 读配置文件；文件不存在视为"全默认"。
     pub fn read_config_file(path: &Path) -> Result<FileConfig> {
         let text = match std::fs::read_to_string(path) {

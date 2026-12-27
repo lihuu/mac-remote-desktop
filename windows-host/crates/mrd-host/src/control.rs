@@ -659,7 +659,7 @@ impl ControlConnection {
         }]);
         hello.platform = Some("windows".to_string());
         hello.cursorInVideo = Some(self.state.config.cursor_in_video);
-        if self.state.config.secure_desktop {
+        if self.state.config.secure_desktop || crate::gdi_desktop::is_service_reporting_locked() {
             hello.secureDesktop = Some(true);
         }
         hello.protocolVersion = Some(PROTOCOL_VERSION);
@@ -730,10 +730,6 @@ impl ControlConnection {
                 );
             }
             msg::LOGIN => {
-                if !self.state.config.secure_desktop {
-                    tracing::warn!(peer = %self.peer, "非登录界面模式收到 login，忽略");
-                    return Ok(Flow::Continue);
-                }
                 let user = message.loginUser.clone().unwrap_or_default();
                 let password = message.loginPassword.clone().unwrap_or_default();
                 let domain = message.loginDomain.clone().filter(|d| !d.is_empty());
@@ -744,20 +740,29 @@ impl ControlConnection {
                     self.send(&reply).await?;
                     return Ok(Flow::Continue);
                 }
-                tracing::info!(peer = %self.peer, user = %user, "收到登录请求");
+                let is_secure_host = self.state.config.secure_desktop;
+                tracing::info!(peer = %self.peer, user = %user, is_secure_host, "收到登录请求");
                 let result = tokio::task::spawn_blocking(move || {
-                    let session_id = unsafe {
-                        windows::Win32::System::RemoteDesktop::WTSGetActiveConsoleSessionId()
-                    };
-                    if session_id == 0xFFFF_FFFF {
-                        anyhow::bail!("没有活动的控制台会话");
+                    if is_secure_host {
+                        let session_id = unsafe {
+                            windows::Win32::System::RemoteDesktop::WTSGetActiveConsoleSessionId()
+                        };
+                        if session_id == 0xFFFF_FFFF {
+                            anyhow::bail!("没有活动的控制台会话");
+                        }
+                        crate::gdi_desktop::interactive_logon(
+                            &user,
+                            &password,
+                            domain.as_deref(),
+                            session_id,
+                        )
+                    } else {
+                        crate::gdi_desktop::service_relay_logon(
+                            &user,
+                            &password,
+                            domain.as_deref(),
+                        )
                     }
-                    crate::gdi_desktop::interactive_logon(
-                        &user,
-                        &password,
-                        domain.as_deref(),
-                        session_id,
-                    )
                 })
                 .await;
                 let (ok, error) = match result {

@@ -134,6 +134,18 @@ struct Args {
     #[arg(long)]
     uninstall: bool,
 
+    /// 注册同目录下的 mrd_credprov.dll 为 Windows 凭据提供程序（需要管理员）
+    #[arg(long)]
+    install_credprov: bool,
+
+    /// 注销 Hatch Windows 凭据提供程序（需要管理员）
+    #[arg(long)]
+    uninstall_credprov: bool,
+
+    /// 探测 LogonUI 是否已加载 mrd_credprov.dll（需以 SYSTEM 运行或配合服务日志排查）
+    #[arg(long)]
+    test_credprov: bool,
+
     /// 前台调试运行（按回车退出）
     #[arg(long)]
     run: bool,
@@ -159,6 +171,15 @@ fn main() -> Result<()> {
     }
     if args.uninstall {
         return uninstall_service();
+    }
+    if args.install_credprov {
+        return install_credprov();
+    }
+    if args.uninstall_credprov {
+        return uninstall_credprov();
+    }
+    if args.test_credprov {
+        return test_credprov();
     }
     if args.helper {
         return run_helper(Duration::from_millis(args.frame_interval_ms.max(16)));
@@ -270,6 +291,52 @@ fn uninstall_service() -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
+fn install_credprov() -> Result<()> {
+    let exe = std::env::current_exe().context("无法定位当前 exe")?;
+    let exe = exe.canonicalize().unwrap_or(exe);
+    let raw_dll = exe.with_file_name("mrd_credprov.dll");
+    let dll_text = raw_dll.display().to_string();
+    let dll_plain = dll_text.strip_prefix(r"\\?\").unwrap_or(&dll_text);
+    if !std::path::Path::new(dll_plain).exists() {
+        bail!(
+            "找不到同目录下的 mrd_credprov.dll：{dll_plain}\n请先编译 `cargo build --release -p mrd-credprov` 并把 mrd_credprov.dll 放到与 mrd-service.exe 同一目录（建议 C:\\Program Files\\Hatch\\ 或 C:\\ProgramData\\MacRemoteDesktop\\）"
+        );
+    }
+    mrd_credprov::register_dll_at_path(dll_plain)
+        .map_err(|e| anyhow::anyhow!("注册 mrd_credprov.dll 失败（需要管理员权限）：{e}"))?;
+    println!(
+        "已注册 Hatch 凭据提供程序：{}",
+        mrd_credprov::protocol::CREDPROV_CLSID_STR
+    );
+    println!("  DLL 路径：{dll_plain}");
+    println!("  生效方式：下次锁屏（Win+L）或重启进入登录界面时，LogonUI.exe 会自动加载");
+    println!("  诊断日志：%ProgramData%\\MacRemoteDesktop\\credprov.log");
+    Ok(())
+}
+
+#[cfg(windows)]
+fn uninstall_credprov() -> Result<()> {
+    mrd_credprov::unregister_from_registry()
+        .map_err(|e| anyhow::anyhow!("注销 mrd_credprov.dll 失败（需要管理员权限）：{e}"))?;
+    println!(
+        "已注销 Hatch 凭据提供程序：{}",
+        mrd_credprov::protocol::CREDPROV_CLSID_STR
+    );
+    Ok(())
+}
+
+#[cfg(windows)]
+fn test_credprov() -> Result<()> {
+    match mrd_credprov::send_pipe_request(&mrd_credprov::protocol::PipeRequest::Ping, 1_500) {
+        Ok(resp) => {
+            println!("凭据提供程序管道连通：{resp:?}");
+            Ok(())
+        }
+        Err(msg) => bail!("{msg}"),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 服务方式运行（SCM）
 // ---------------------------------------------------------------------------
@@ -360,8 +427,10 @@ fn run_service() -> Result<()> {
         let _ = CloseHandle(stop_event);
     }
     STOP_EVENT.store(0, Ordering::SeqCst);
-    STATUS_HANDLE.store(0, Ordering::SeqCst);
+    // 必须先上报 STOPPED 再清句柄：report_status 看到句柄为 0 会直接返回，
+    // SCM 就一直停在 STOP_PENDING，Stop-Service 永远等不到结束。
     report_status(SERVICE_STOPPED, 0, 0);
+    STATUS_HANDLE.store(0, Ordering::SeqCst);
     tracing::info!("MRDService 已停止");
     Ok(())
 }

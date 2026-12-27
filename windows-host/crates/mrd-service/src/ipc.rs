@@ -64,6 +64,15 @@ enum Request {
     Status,
     /// 启用或禁用 VDD 虚拟屏。
     SetVirtualDisplay { enabled: bool },
+    /// 探活 `LogonUI` 里的 Hatch 凭据提供程序管道。
+    PingCredProv,
+    /// 通过 SYSTEM 服务中转登录/解锁凭据给 `\\.\pipe\hatch-credprov`（供锁屏态用户会话 host 使用）。
+    Logon {
+        user: String,
+        password: String,
+        #[serde(default)]
+        domain: Option<String>,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -344,6 +353,42 @@ fn handle_request(line: &[u8], shared: &Arc<ServiceShared>) -> Response {
             }
             Err(error) => Response::error(format!("{error:#}")),
         },
+        Request::PingCredProv => match mrd_credprov::send_pipe_request(
+            &mrd_credprov::protocol::PipeRequest::Ping,
+            1_000,
+        ) {
+            Ok(resp) if resp.ok => {
+                let mut r = Response::ok_status(status_payload(shared));
+                r.detail = resp.detail.or_else(|| Some("hatch-credprov ready".into()));
+                r
+            }
+            Ok(resp) => Response::error(resp.error.unwrap_or_else(|| "PingCredProv 失败".into())),
+            Err(message) => Response::error(message),
+        },
+        Request::Logon {
+            user,
+            password,
+            domain,
+        } => {
+            let status = status_payload(shared);
+            let req = mrd_credprov::protocol::PipeRequest::Logon {
+                user,
+                password,
+                domain,
+            };
+            match mrd_credprov::send_pipe_request(&req, 3_000) {
+                Ok(resp) if resp.ok => {
+                    let mut r = Response::ok_status(status);
+                    r.detail = resp.detail.or_else(|| Some("登录/解锁成功".into()));
+                    r
+                }
+                Ok(resp) => Response::error(
+                    resp.error
+                        .unwrap_or_else(|| "Windows 凭据提供程序拒绝登录".into()),
+                ),
+                Err(message) => Response::error(message),
+            }
+        }
     }
 }
 

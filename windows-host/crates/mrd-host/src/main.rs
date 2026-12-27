@@ -1,9 +1,17 @@
 //! Windows 被控端（Host）入口。
 
+// GUI 子系统：登录自启、手动双击都不弹控制台窗口。代价是没有现成的 stdout——
+// 诊断输出靠 `init_stdio` 现场接回终端，运行日志靠 `init_logging` 落文件。
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+use std::path::Path;
+
 use anyhow::{Context, Result, bail};
 use clap::Parser;
 use mrd_host::{Config, TrustMode};
 use tracing_subscriber::EnvFilter;
+use tracing_subscriber::fmt;
+use tracing_subscriber::prelude::*;
 
 /// Mac Remote Desktop Windows Host
 #[derive(Debug, Parser)]
@@ -252,14 +260,133 @@ fn list_monitors() -> Result<()> {
     bail!("--list-monitors 只在 Windows 上可用")
 }
 
+/// 让 stdout/stderr 有地方去；返回 stdout 是不是终端（决定要不要输出 ANSI 颜色）。
+///
+/// GUI 子系统的进程默认没有控制台，std 句柄是空的，这时 `println!` 会直接 panic。
+/// 已经是文件或管道的句柄（`>> host.log`、`> diag.txt`）原样保留，其余的按情况补：
+/// - 父进程是终端（在 cmd / PowerShell 里手敲诊断命令）：`AttachConsole` 接回去，
+///   重新打开 `CONOUT$` 顶上；
+/// - 父进程没有控制台（任务计划程序、资源管理器、服务拉起）：指向 `NUL`，静默丢弃，日志另有文件。
+#[cfg(windows)]
+fn init_stdio() -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use std::sync::OnceLock;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{FILE_TYPE_DISK, FILE_TYPE_PIPE, GetFileType};
+    use windows::Win32::System::Console::{
+        ATTACH_PARENT_PROCESS, AttachConsole, CONSOLE_MODE, GetConsoleMode, GetStdHandle,
+        SetConsoleMode, SetStdHandle, STD_ERROR_HANDLE, STD_HANDLE, STD_OUTPUT_HANDLE,
+        ENABLE_VIRTUAL_TERMINAL_PROCESSING,
+    };
+
+    // 句柄交给 std 当 stdout/stderr 用，得活到进程结束：存进全局，不关。
+    static SINK: OnceLock<std::fs::File> = OnceLock::new();
+
+    // 继承来的控制台句柄在本进程里无效（GUI 子系统不会自动接上父进程的控制台），不算数。
+    let redirected = |id: STD_HANDLE| unsafe {
+        GetStdHandle(id)
+            .map(|handle| {
+                let kind = GetFileType(handle);
+                kind == FILE_TYPE_DISK || kind == FILE_TYPE_PIPE
+            })
+            .unwrap_or(false)
+    };
+    let (stdout_redirected, stderr_redirected) =
+        (redirected(STD_OUTPUT_HANDLE), redirected(STD_ERROR_HANDLE));
+    if stdout_redirected && stderr_redirected {
+        return false;
+    }
+
+    let write = |name: &str| std::fs::OpenOptions::new().write(true).open(name).ok();
+    let console = unsafe { AttachConsole(ATTACH_PARENT_PROCESS).is_ok() }
+        .then(|| write("CONOUT$"))
+        .flatten();
+    let is_console = console.is_some();
+    // 连 NUL 都打不开只能随它去：此时往缺的那个句柄写会 panic，但没有更好的出口。
+    let Some(sink) = console.or_else(|| write("NUL")) else {
+        return false;
+    };
+    let handle = HANDLE(sink.as_raw_handle());
+    let _ = SINK.set(sink);
+    unsafe {
+        if !stdout_redirected {
+            let _ = SetStdHandle(STD_OUTPUT_HANDLE, handle);
+        }
+        if !stderr_redirected {
+            let _ = SetStdHandle(STD_ERROR_HANDLE, handle);
+        }
+        if is_console {
+            // 终端要开了 VT 处理才认 ANSI 转义（tracing 的等级颜色）。
+            let mut mode = CONSOLE_MODE(0);
+            if GetConsoleMode(handle, &mut mode).is_ok() {
+                let _ = SetConsoleMode(handle, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+            }
+        }
+    }
+    is_console && !stdout_redirected
+}
+
+/// 日志两路出口：stdout + `Config::default_log_path()`（文件打不开就只剩 stdout）。
+///
+/// 后台运行时 stdout 是 NUL，文件是唯一的日志；在终端里手动跑则两边都有。
+fn init_logging(default_level: &str, console: bool) {
+    let filter =
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default_level));
+    let subscriber = tracing_subscriber::registry().with(
+        fmt::Layer::new()
+            // stdout 被重定向进文件、或后台运行时，ANSI 转义没有颜色只剩乱码。
+            .with_ansi(console)
+            .with_filter(filter.clone()),
+    );
+    match Config::default_log_path().and_then(|path| open_append(&path)) {
+        Some(file) => subscriber
+            .with(
+                fmt::Layer::new()
+                    .with_ansi(false)
+                    .with_writer(std::sync::Mutex::new(file))
+                    .with_filter(filter),
+            )
+            .init(),
+        None => subscriber.init(),
+    }
+}
+
+/// 以追加方式打开日志文件；父目录不存在就先建。
+fn open_append(path: &Path) -> Option<std::fs::File> {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .ok()
+}
+
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() -> std::process::ExitCode {
+    // 必须赶在第一句 println!/clap 之前，理由见 init_stdio。
+    #[cfg(windows)]
+    let console = init_stdio();
+    #[cfg(not(windows))]
+    let console = true;
+
+    match main_inner(console).await {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            // 后台运行时 stderr 是 NUL：致命错误不进日志文件就彻底没人看见。
+            tracing::error!(error = %format!("{error:#}"), "mrd-host 异常退出");
+            eprintln!("Error: {error:#}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+async fn main_inner(console: bool) -> Result<()> {
     let args = Args::parse();
     // 登录界面模式默认开 debug：这一段出问题（输入打不进去、抓帧失败）只能靠日志定位。
     let default_level = if args.secure_desktop { "debug" } else { "info" };
-    let filter =
-        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default_level));
-    tracing_subscriber::fmt().with_env_filter(filter).init();
+    init_logging(default_level, console);
 
     if args.list_monitors {
         return list_monitors();

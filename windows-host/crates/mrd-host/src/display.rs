@@ -977,8 +977,13 @@ fn virtual_adapter_instance() -> Result<String> {
 }
 
 fn run_pnputil(args: &[&str]) -> Result<()> {
+    use std::os::windows::process::CommandExt;
+    use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+
     let output = std::process::Command::new(r"C:\Windows\System32\pnputil.exe")
         .args(args)
+        // 本进程是 GUI 子系统、没有控制台可继承：不带这个标志 pnputil 会自己弹一个黑框。
+        .creation_flags(CREATE_NO_WINDOW.0)
         .output()
         .context("执行 pnputil 失败")?;
     let stdout = String::from_utf8_lossy(&output.stdout);

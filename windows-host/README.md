@@ -80,17 +80,54 @@ Mac 端 App 继续作为 Client，用来联调。
 `--bitrate-mbps`、`--virtual-display`、`--config`。
 
 > 注意：Windows 上换主屏/改分辨率需要提升权限，被控端用计划任务
-> `MRDHost`（AtLogOn + HighestAvailable）启动 `run-host.cmd`。
+> `MRDHost`（AtLogOn + HighestAvailable）**直接启动 `mrd-host.exe`**（不经过 cmd / 批处理）。
+> `mrd-host.exe` 是 GUI 子系统，启动不弹控制台窗口；运行日志在
+> `%LOCALAPPDATA%\MacRemoteDesktop\host.log`（`MRD_HOST_LOG` 可覆盖）。
+> - 别再用 `.cmd` 包一层去启动常驻进程：cmd.exe 自己就带一个控制台窗口。
+> - 在终端里跑诊断子命令（`--list-monitors` 等）照常打印：exe 启动时会把自己接回父进程的控制台；
+>   父进程没有控制台（计划任务、服务）时输出指向 NUL，日志只进文件。
+> - 本进程没有控制台可继承，拉起控制台子进程（`pnputil` 等）必须带 `CREATE_NO_WINDOW`，
+>   否则每次调用都会闪一个黑框（`display.rs` 的 `run_pnputil`）。
 
-## 无人值守（开机就能连）
+## 无人值守与远程登录（开机/锁屏也能直接登）
 
-Windows 的"屏幕"属于**已登录的交互会话**，没有登录就没有桌面可采（这是系统限制，不是实现问题）。
-要做到"开机就能连、不用去机器前输密码"：
+现在支持**两种**无人值守方式：
+
+### 方式一：Credential Provider 远程一键登录（推荐，支持开机锁屏输入密码/保存凭据）
+
+`crates/mrd-credprov` 是一个纯用户态 Windows Credential Provider V2 COM DLL（**不需要微软内核驱动签名**）：
+- 平时未触发远程登录时不在锁屏上显示任何多余瓷贴；
+- Mac 端连接处于登录/锁屏状态的 Windows 后，可在登录卡片里输入并**保存账号密码到 macOS 钥匙串**，支持下次**一键登录**或**自动登录**；
+- `mrd-host` / `mrd-service` 通过 SYSTEM 专用命名管道 `\\.\pipe\hatch-credprov` 把凭据交给 `LogonUI.exe` 里的 `mrd_credprov.dll`，由 Windows 官方 LSA 流程完成开机登录或锁屏解锁。
+
+在 Windows 上安装步骤（管理员 PowerShell）：
+
+```powershell
+cd windows-host
+cargo build --release --workspace
+
+# 建议将 mrd-service.exe、mrd-host.exe、mrd_credprov.dll 放到同一个 SYSTEM 可读目录，例如：
+# C:\Program Files\Hatch\
+.\mrd-service.exe --install
+.\mrd-service.exe --install-credprov
+sc start MRDService
+```
+
+卸载/排查：
+- 注销凭据提供程序：`.\mrd-service.exe --uninstall-credprov`（或 `regsvr32 /u mrd_credprov.dll`）
+- 诊断日志：`%ProgramData%\MacRemoteDesktop\credprov.log`（记录 `LogonUI` 加载与 `ReportResult` 状态码，不记录密码）
+- 锁屏状态下可在 SYSTEM 权限下执行 `.\mrd-service.exe --test-credprov` 验证管道连通。
+
+> 注意：Credential Provider 走 Windows 账号密码认证（本地账户或微软账户邮箱+密码），不支持直接触发 Windows Hello PIN / 人脸。
+
+### 方式二：自动登录 + 关闭锁屏（极简备选）
+
+如果不想装 `mrd_credprov.dll`：
 
 1. **自动登录**：用 Sysinternals
    [Autologon](https://learn.microsoft.com/sysinternals/downloads/autologon)（管理员运行一次；密码存成 LSA
    秘密，不写注册表明文）。注意 Windows 要求账户有密码。
-2. **登录自启**：计划任务 `MRDHost`（`AtLogOn` + 最高权限）已经建好，登录后自动拉 `run-host.cmd`。
+2. **登录自启**：计划任务 `MRDHost`（`AtLogOn` + 最高权限）已经建好，登录后自动启动 `mrd-host.exe`（无窗口）。
 3. **别锁屏**：WGC 采集的是用户桌面，锁屏后是安全桌面，采到的会是黑屏/静止画面。
    设置 → 账户 → 登录选项：把"需要登录"的定时要求关掉；屏幕保护程序不要勾"恢复时显示登录屏幕"。
 4. **显示器**：关掉显示器不影响（屏还连着 = 系统里仍有一块活动输出）。

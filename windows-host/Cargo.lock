@@ -878,11 +878,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "mrd-credprov"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "windows",
+ "windows-core",
+ "zeroize",
+]
+
+[[package]]
 name = "mrd-host"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "mrd-credprov",
  "mrd-proto",
  "png",
  "rayon",
@@ -921,6 +933,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "mrd-credprov",
  "png",
  "serde",
  "serde_json",

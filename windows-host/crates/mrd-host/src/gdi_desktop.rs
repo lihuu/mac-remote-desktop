@@ -205,12 +205,106 @@ impl GdiDesktop {
     }
 }
 
-/// 用账号密码在指定会话里完成交互式登录（等价于在登录界面输入密码）。
+/// 用账号密码在登录/锁屏界面完成官方交互式登录。
 ///
-/// 关键点：`SendInput` 在安全桌面上被系统拒绝（ERROR_ACCESS_DENIED），
-/// 所以登录不走"注入按键"，而是拿令牌 + 把令牌挂到控制台会话 + 起 userinit，
-/// 由系统自己完成登录。这是 RDP 之外第三方工具的通行做法。
+/// 走 Hatch Credential Provider DLL（`\\.\pipe\hatch-credprov`，SYSTEM 专用命名管道）：
+/// `LogonUI.exe` 收到 `CredentialsChanged` 后调用 `GetSerialization()` 拿 Negotiate 凭据，
+/// 走 Windows 官方 LSA 认证与桌面切换流程（支持开机首次登录与锁屏解锁，无需微软内核驱动签名）。
 pub fn interactive_logon(
+    user: &str,
+    password: &str,
+    domain: Option<&str>,
+    session_id: u32,
+) -> Result<()> {
+    let request = mrd_credprov::protocol::PipeRequest::Logon {
+        user: user.to_string(),
+        password: password.to_string(),
+        domain: domain.map(str::to_string),
+    };
+    let response = mrd_credprov::send_pipe_request(&request, 3_000)
+        .map_err(|message| anyhow::anyhow!("{message}"))?;
+
+    if response.ok {
+        tracing::info!(
+            session_id,
+            user,
+            detail = ?response.detail,
+            "Credential Provider 登录/解锁成功"
+        );
+        return Ok(());
+    }
+
+    let reason = response
+        .error
+        .unwrap_or_else(|| "Windows 凭据提供程序拒绝登录".to_string());
+    tracing::warn!(session_id, user, %reason, ntstatus = ?response.ntstatus, "Credential Provider 登录失败");
+    bail!("{reason}");
+}
+
+/// 查询本机 `mrd-service` 命名管道，判断当前控制台是否处于锁屏/安全桌面态。
+///
+/// 用于用户会话里的常规 `mrd-host` 在锁屏后也能告诉 Mac 客户端弹出登录卡片；
+/// 服务未安装或未运行时静默返回 `false`。
+pub fn is_service_reporting_locked() -> bool {
+    let Ok(reply) = query_mrd_service_pipe(r#"{"cmd":"Status"}"#) else {
+        return false;
+    };
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(&reply) else {
+        return false;
+    };
+    if !json.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+        return false;
+    }
+    json.get("status")
+        .and_then(|s| s.get("secureDesktopExpected"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+}
+
+/// 用户会话里的常规 `mrd-host` 无法直连 SYSTEM 专属管道，改为经 `\\.\pipe\mrd-service` 中转解锁。
+pub fn service_relay_logon(user: &str, password: &str, domain: Option<&str>) -> Result<()> {
+    let payload = serde_json::json!({
+        "cmd": "Logon",
+        "user": user,
+        "password": password,
+        "domain": domain,
+    });
+    let reply = query_mrd_service_pipe(&payload.to_string())?;
+    let json: serde_json::Value =
+        serde_json::from_str(&reply).context("解析 mrd-service Logon 应答失败")?;
+    if json.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+        tracing::info!(user, "经 mrd-service 中转 Credential Provider 解锁成功");
+        return Ok(());
+    }
+    let error = json
+        .get("error")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Windows 解锁失败");
+    bail!("{error}");
+}
+
+fn query_mrd_service_pipe(request_line: &str) -> Result<String> {
+    use std::io::{BufRead, BufReader, Write};
+    let mut pipe = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(r"\\.\pipe\mrd-service")
+        .context("无法连接 mrd-service 管道（请确认已安装并启动 MRDService）")?;
+    pipe.write_all(request_line.as_bytes())
+        .context("写 mrd-service 管道失败")?;
+    pipe.write_all(b"\n").context("写 mrd-service 换行失败")?;
+    pipe.flush().ok();
+    let mut reader = BufReader::new(pipe);
+    let mut line = String::new();
+    reader
+        .read_line(&mut line)
+        .context("读 mrd-service 应答失败")?;
+    Ok(line)
+}
+
+/// 历史实验路径（保留备查，不再作为主登录路径）。
+#[allow(dead_code)]
+fn legacy_interactive_logon(
     user: &str,
     password: &str,
     domain: Option<&str>,

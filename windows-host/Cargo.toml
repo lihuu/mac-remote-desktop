@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/mrd-proto", "crates/mrd-host", "crates/mrd-service"]
+members = ["crates/mrd-proto", "crates/mrd-host", "crates/mrd-service", "crates/mrd-credprov"]
 
 [workspace.package]
 version = "0.1.0"
