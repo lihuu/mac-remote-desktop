@@ -17,6 +17,8 @@
 		3B8324D181E0DF8324B5FCB8 /* VirtualDisplayConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC3D41D16A6DC86449FEE4ED /* VirtualDisplayConfig.swift */; };
 		435064A07521CA61D52282CC /* HostSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 01EF0CCB3199D798F6252C3A /* HostSession.swift */; };
 		43644CB1FFBFC386210C7699 /* AudioStream.swift in Sources */ = {isa = PBXBuildFile; fileRef = 90CCC5E3289FFF0B3D7B24C8 /* AudioStream.swift */; };
+		4620C584AA5F1AB27A0FE182 /* LinkPreset.swift in Sources */ = {isa = PBXBuildFile; fileRef = 68A1D02829E45F689410B405 /* LinkPreset.swift */; };
+		4680422C8196B4DB620F7003 /* LinkPresetTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F123DC8D774EF34CCB0EA432 /* LinkPresetTests.swift */; };
 		5106DDB8CF7160FED5793816 /* ClientSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3CBC197C0F2728C3D3D7AC6 /* ClientSession.swift */; };
 		8411B05B731236E3A5818B8F /* VirtualDisplay.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8D36ABB33544D7FA6BEAB16 /* VirtualDisplay.swift */; };
 		84F77EE4F08CA04D56DA013C /* FileTransfer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C7E9A341AA84E570DEF66D4 /* FileTransfer.swift */; };
@@ -52,6 +54,7 @@
 		45B5BBA30396F0C1E7708A30 /* VirtualDisplayController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VirtualDisplayController.swift; sourceTree = "<group>"; };
 		557E7B2CC999AF9870B97477 /* SecurityAuth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SecurityAuth.swift; sourceTree = "<group>"; };
 		55A1DCE83A6AE07A7EB709B4 /* PermissionCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PermissionCard.swift; sourceTree = "<group>"; };
+		68A1D02829E45F689410B405 /* LinkPreset.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LinkPreset.swift; sourceTree = "<group>"; };
 		804DAD948D873CFCF792874A /* Hatch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Hatch.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		844DC6856AE4FC3BBCA77BCF /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		8C7E9A341AA84E570DEF66D4 /* FileTransfer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileTransfer.swift; sourceTree = "<group>"; };
@@ -64,6 +67,7 @@
 		BC3D41D16A6DC86449FEE4ED /* VirtualDisplayConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VirtualDisplayConfig.swift; sourceTree = "<group>"; };
 		D6A3299D710A5BF4B5468F28 /* CaptureEncoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureEncoder.swift; sourceTree = "<group>"; };
 		DAE427041BABEB9EF897747D /* OnboardingAndPermissionCardTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingAndPermissionCardTests.swift; sourceTree = "<group>"; };
+		F123DC8D774EF34CCB0EA432 /* LinkPresetTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LinkPresetTests.swift; sourceTree = "<group>"; };
 		FE2BA19DCB644D7AAD4C89B1 /* WireProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WireProtocol.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -80,6 +84,7 @@
 		7E3B0E350F4FE9D21C735B22 /* MacRemoteDesktopTests */ = {
 			isa = PBXGroup;
 			children = (
+				F123DC8D774EF34CCB0EA432 /* LinkPresetTests.swift */,
 				998504DF67A33135CB8FDC71 /* MacRemoteDesktopTests.swift */,
 				DAE427041BABEB9EF897747D /* OnboardingAndPermissionCardTests.swift */,
 				0B63FA7B9F2C27129E3ECB42 /* PropertyAndInvariantTests.swift */,
@@ -110,6 +115,7 @@
 				8C7E9A341AA84E570DEF66D4 /* FileTransfer.swift */,
 				01EF0CCB3199D798F6252C3A /* HostSession.swift */,
 				069B2C814EC4D1DDAF80EC23 /* Info.plist */,
+				68A1D02829E45F689410B405 /* LinkPreset.swift */,
 				B01170FB0BF2708E65521EDD /* OnboardingState.swift */,
 				55A1DCE83A6AE07A7EB709B4 /* PermissionCard.swift */,
 				557E7B2CC999AF9870B97477 /* SecurityAuth.swift */,
@@ -214,6 +220,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				4680422C8196B4DB620F7003 /* LinkPresetTests.swift in Sources */,
 				9BCB7FBD1FA606695CD858EA /* MacRemoteDesktopTests.swift in Sources */,
 				A067888E1D39EFA2D9B6B045 /* OnboardingAndPermissionCardTests.swift in Sources */,
 				29E13C0D68FDEA3D02BA96C4 /* PropertyAndInvariantTests.swift in Sources */,
@@ -233,6 +240,7 @@
 				ACB5910261B4E545BA6B2A53 /* CursorShapeSync.swift in Sources */,
 				84F77EE4F08CA04D56DA013C /* FileTransfer.swift in Sources */,
 				435064A07521CA61D52282CC /* HostSession.swift in Sources */,
+				4620C584AA5F1AB27A0FE182 /* LinkPreset.swift in Sources */,
 				29F381FFE873B890350E5B58 /* OnboardingState.swift in Sources */,
 				A5783168A51383C248B62E91 /* PermissionCard.swift in Sources */,
 				31E78BFAD12C063DE12FB55D /* SecurityAuth.swift in Sources */,

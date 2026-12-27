@@ -13,6 +13,7 @@ import Network
 import AppKit
 import CryptoKit
 import CoreMedia
+import SystemConfiguration
 @preconcurrency import CoreGraphics
 
 private final class BlockBufferHold: @unchecked Sendable {
@@ -67,6 +68,8 @@ final class HostSession: @unchecked Sendable {
     private var constantFPS: Bool
     /// 目标帧率覆盖（只在 captureStateQueue 上读写）：nil = 默认（沿用 ≤60 的既有行为）
     private var targetFPSOverride: Int?
+    /// 当前聚合后的链路预设（只在 captureStateQueue 上写入）
+    private var linkPreset: LinkPreset = .local
     /// 广色域（Display P3）开关（只在 captureStateQueue 上读写）：默认关 = BT.709
     private var wideGamut = false
     /// 连接远端音频时自动静音被控端本机扬声器（只在 captureStateQueue 上读写）
@@ -215,9 +218,9 @@ final class HostSession: @unchecked Sendable {
             // 同时立即向编码器请求最新 IDR。
             self?.sendCachedKeyframe(to: peerID)
         }
-        transport.onPeersChanged = { [weak self] count, allBridge in
+        transport.onPeersChanged = { [weak self] count, allBridge, preset in
             self?.onPeers?(count)
-            self?.handlePeerCountChanged(count, allPeersUseBridge: allBridge)
+            self?.handlePeerCountChanged(count, allPeersUseBridge: allBridge, linkPreset: preset)
         }
         transport.onAllClientsPausedChanged = { [weak self] allPaused in
             self?.handleAllClientsPausedChanged(allPaused)
@@ -285,11 +288,18 @@ final class HostSession: @unchecked Sendable {
         publishStandbyStatus()
     }
 
-    private func handlePeerCountChanged(_ count: Int, allPeersUseBridge: Bool) {
+    private func handlePeerCountChanged(_ count: Int, allPeersUseBridge: Bool, linkPreset newPreset: LinkPreset) {
         captureStateQueue.async { [weak self] in
             guard let self else { return }
             self.lastPeerCount = count
             self.lastAllPeersUseBridge = allPeersUseBridge
+            let oldPreset = self.linkPreset
+            let resolvedPreset: LinkPreset = count > 0 ? newPreset : .local
+            let presetChanged = resolvedPreset != oldPreset
+            self.linkPreset = resolvedPreset
+            if presetChanged {
+                MRDLog.log("host: 链路预设 \(oldPreset.title) → \(resolvedPreset.title) (peers=\(count))")
+            }
             let hostHasBridge = NetworkInterfaces.availableIPv4().contains(where: { $0.isBridge })
             let bridgeReady = count > 0 ? allPeersUseBridge : hostHasBridge
             self.onBridgeRouteReadyChanged?(bridgeReady)
@@ -318,6 +328,23 @@ final class HostSession: @unchecked Sendable {
                         ? "已恢复 \(nextEffective.title)"
                         : "非网桥已自动保护切换 \(nextEffective.title)"
                     self.scheduleEncoderReloadOnStateQueue(statusPrefix: prefix, delayNs: 0)
+                } else if presetChanged && (self.encoder.running || self.encoderTask != nil) {
+                    if oldPreset.maxFPS != resolvedPreset.maxFPS {
+                        // 帧率上限变了（如 local↔wifi、wifi↔wan）：走热重建，build 时会读新 preset
+                        self.reconfigureOrReloadOnStateQueue(statusPrefix: "链路切换 → \(resolvedPreset.title)",
+                                                             fallbackDelayNs: 50_000_000)
+                    } else if self.encoder.running && self.encoderTask == nil {
+                        // 仅码率/GOP/突发变化（如 thunderbolt↔local）：现有会话上运行期应用，不重建
+                        if self.encoder.applyLinkPreset(resolvedPreset) {
+                            self.publishRunningStatus()
+                            MRDLog.log("host: 链路切换 → \(resolvedPreset.title)（运行期应用码率 \(self.encoder.bitrate / 1_000_000)Mbps）")
+                        }
+                    } else if self.encoder.running {
+                        // 正在热重建中：那次重建快照的是旧 preset，重排一次让新 preset 生效
+                        self.reconfigureOrReloadOnStateQueue(statusPrefix: "链路切换 → \(resolvedPreset.title)",
+                                                             fallbackDelayNs: 50_000_000)
+                    }
+                    // 还在启动中（encoderTask != nil 且 running == false）：start 路径快照会读到新值
                 } else {
                     self.startCaptureIfNeededOnStateQueue()
                 }
@@ -532,6 +559,7 @@ final class HostSession: @unchecked Sendable {
     ) async throws {
         var fpsOverride: Int?
         var wideGamutSnapshot = false
+        var linkPresetSnapshot: LinkPreset = .local
         let initialPlan: (
             displayID: CGDirectDisplayID?,
             targetFPS: Double?,
@@ -543,6 +571,7 @@ final class HostSession: @unchecked Sendable {
             }
             // 目标帧率覆盖和 displayID 一样只在 stateQueue 上读，避免跨线程裸读
             fpsOverride = targetFPSOverride
+            linkPresetSnapshot = linkPreset
             // P3 只对 4:4:4 档生效（见 CodecPreset.supportsWideGamut）
             wideGamutSnapshot = wideGamut && codec.supportsWideGamut
             if let persistent = persistentDisplayProvider?(), persistent.displayID != 0 {
@@ -565,7 +594,8 @@ final class HostSession: @unchecked Sendable {
                                     preferredDisplayID: initialPlan.displayID,
                                     targetFPS: fpsOverride.map(Double.init) ?? initialPlan.targetFPS,
                                     constantFPS: initialPlan.constantFPS,
-                                    wideGamut: wideGamutSnapshot)
+                                    wideGamut: wideGamutSnapshot,
+                                    linkPreset: linkPresetSnapshot)
         } catch RDError.noDisplay where !initialPlan.persistent {
             try Task.checkCancellation()
             MRDLog.log("host: 未检测到物理/外部虚拟显示器，启用内置 CGVirtualDisplay 兜底")
@@ -582,7 +612,8 @@ final class HostSession: @unchecked Sendable {
                                     codec: codec,
                                     preferredDisplayID: id,
                                     constantFPS: initialPlan.constantFPS,
-                                    wideGamut: wideGamutSnapshot)
+                                    wideGamut: wideGamutSnapshot,
+                                    linkPreset: linkPresetSnapshot)
         }
     }
 
@@ -614,8 +645,9 @@ final class HostSession: @unchecked Sendable {
         } else {
             gamutText = ""
         }
+        let linkText = linkPreset != .local ? " · \(linkPreset.title)档" : ""
         onStatus?("推流中 \(encoder.captureDescription) @ \(fpsText)fps · "
-                  + "\(codecDesc)\(gamutText) · \(rateText)\(vtag)\n\(transport.endpointSummary())")
+                  + "\(codecDesc)\(gamutText) · \(rateText)\(vtag)\(linkText)\n\(transport.endpointSummary())")
     }
 
     private func handleClientInfo(_ message: ControlMessage) {
@@ -801,6 +833,7 @@ final class HostSession: @unchecked Sendable {
         let currentCodec = effectiveCodec
         let currentConstantFPS = constantFPS
         let currentWideGamut = wideGamut && currentCodec.supportsWideGamut
+        let currentLinkPreset = linkPreset
 
         encoderTask = Task { [weak self] in
             guard let self else { return }
@@ -810,7 +843,8 @@ final class HostSession: @unchecked Sendable {
                     codec: currentCodec,
                     targetFPS: targetFPS,
                     constantFPS: currentConstantFPS,
-                    wideGamut: currentWideGamut
+                    wideGamut: currentWideGamut,
+                    linkPreset: currentLinkPreset
                 )
                 try Task.checkCancellation()
                 self.captureStateQueue.async {
@@ -992,7 +1026,7 @@ final class HostTransport: @unchecked Sendable {
 
     var onControl: ((ControlMessage) -> Void)?
     var onNeedKeyframe: ((UUID) -> Void)?
-    var onPeersChanged: ((Int, Bool) -> Void)?
+    var onPeersChanged: ((Int, Bool, LinkPreset) -> Void)?
     var onAllClientsPausedChanged: ((Bool) -> Void)?
     var onAudioPeersChanged: ((Bool) -> Void)?
     var onAllControlsDropped: (() -> Void)?
@@ -1131,14 +1165,16 @@ final class HostTransport: @unchecked Sendable {
         let controlID: UUID
         let peerID: String
         let isBridge: Bool
+        var linkPreset: LinkPreset
         let cipher: SessionAESGCMCipher?
         var dispatch = VideoPeerDispatchState()
 
-        init(_ connection: NWConnection, controlID: UUID, peerID: String, isBridge: Bool, cipher: SessionAESGCMCipher?) {
+        init(_ connection: NWConnection, controlID: UUID, peerID: String, isBridge: Bool, linkPreset: LinkPreset, cipher: SessionAESGCMCipher?) {
             self.connection = connection
             self.controlID = controlID
             self.peerID = peerID
             self.isBridge = isBridge
+            self.linkPreset = linkPreset
             self.cipher = cipher
         }
     }
@@ -1418,6 +1454,25 @@ final class HostTransport: @unchecked Sendable {
         }
     }
 
+    /// 单条连接的路径变化监听：挂在连接自身的 `pathUpdateHandler` 上，不新起全局 NWPathMonitor
+    /// （全局 monitor 反映默认路由网卡，连接走雷雳网桥/有线时会被误判成 Wi-Fi → WAN 档）。
+    private func observePathChanges(for peer: VideoPeer) {
+        peer.connection.pathUpdateHandler = { [weak self, weak peer] _ in
+            guard let self, let peer else { return }
+            self.videoQueue.async {
+                self.refreshLinkPresetOnVideoQueue(for: peer)
+            }
+        }
+    }
+
+    private func refreshLinkPresetOnVideoQueue(for peer: VideoPeer) {
+        let updated = detectLinkPreset(for: peer.connection)
+        guard updated != peer.linkPreset else { return }
+        peer.linkPreset = updated
+        MRDLog.log("host: 路径变化，视频对端链路预设 → \(updated.title)")
+        notifyPeers()
+    }
+
     func stop() {
         stopped = true
         sessionRegistry.removeAll()
@@ -1516,6 +1571,42 @@ final class HostTransport: @unchecked Sendable {
             ifaceName = connection.currentPath?.availableInterfaces.first?.name
         }
         return Self.isBridgeConnection(localIP: localIP, interfaceName: ifaceName, bridgeIPs: bridgeIPs)
+    }
+
+    /// 连接的本地接口名：优先按 localEndpoint 的 IPv4 在可用网卡表中反查，其次 IPv6 scope / NWPath 接口名。
+    private func connectionInterfaceName(_ connection: NWConnection) -> String? {
+        if let endpoint = connection.currentPath?.localEndpoint,
+           case let .hostPort(host, _) = endpoint {
+            switch host {
+            case .ipv4(let ipv4):
+                let ip = "\(ipv4)"
+                if let matched = NetworkInterfaces.availableIPv4().first(where: { $0.ip == ip }) {
+                    return matched.iface
+                }
+            case .ipv6(let ipv6):
+                if let name = ipv6.interface?.name {
+                    return name
+                }
+            default:
+                break
+            }
+        }
+        return connection.currentPath?.availableInterfaces.first?.name
+    }
+
+    /// 被控端本地链路判定：loopback → 本地；bridge* → 雷雳；Wi-Fi 接口 → Wi-Fi；其余有线 → 本地。
+    private func detectLinkPreset(for connection: NWConnection) -> LinkPreset {
+        let isLoopback = isConnectionLoopback(connection)
+        let isBridge = isConnectionOverBridge(connection)
+        let ifaceName = connectionInterfaceName(connection)
+        let isWifi = connection.currentPath?.availableInterfaces.first?.type == .wifi
+            || (ifaceName.map { LinkPreset.wifiInterfaceNames().contains($0) } ?? false)
+        return LinkPreset.detect(
+            isLoopback: isLoopback,
+            isBridge: isBridge,
+            interfaceName: ifaceName,
+            isWifiInterface: isWifi
+        )
     }
 
     private func acceptControl(_ connection: NWConnection) {
@@ -2088,16 +2179,18 @@ final class HostTransport: @unchecked Sendable {
                     return
                 }
                 let isBridge = self.isConnectionOverBridge(current.connection)
+                let preset = self.detectLinkPreset(for: current.connection)
                 let cipher = session.useEncryption
                     ? SessionAESGCMCipher(sessionKey: session.sessionKey, channel: "VIDEO", isHost: true)
                     : nil
-                let peer = VideoPeer(current.connection, controlID: session.controlID, peerID: session.peerID, isBridge: isBridge, cipher: cipher)
+                let peer = VideoPeer(current.connection, controlID: session.controlID, peerID: session.peerID, isBridge: isBridge, linkPreset: preset, cipher: cipher)
                 self.videos[id] = peer
+                self.observePathChanges(for: peer)
                 self.receiveVideo(id)
                 self.notifyPeers()
                 // 新观众入场，立刻仅向该对端补发缓存 IDR，并向编码器请求最新 IDR
                 self.onNeedKeyframe?(id)
-                MRDLog.log("host: 视频对端鉴权通过 (TCP, bridge=\(isBridge), encrypted=\(session.useEncryption))")
+                MRDLog.log("host: 视频对端鉴权通过 (TCP, bridge=\(isBridge), link=\(preset.title), encrypted=\(session.useEncryption))")
                 return
             }
             if isComplete || error != nil {
@@ -2129,7 +2222,8 @@ final class HostTransport: @unchecked Sendable {
     private func notifyPeers() {
         let count = videos.count
         let allBridge = count > 0 && videos.values.allSatisfy(\.isBridge)
-        onPeersChanged?(count, allBridge)
+        let aggregated = LinkPreset.aggregate(peerPresets: videos.values.map(\.linkPreset))
+        onPeersChanged?(count, allBridge, aggregated)
     }
 
     private func notifyAudioPeers() {

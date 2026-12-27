@@ -718,13 +718,6 @@ enum CodecPreset: String, CaseIterable, Identifiable {
         }
     }
 
-    var keyFrameIntervalSeconds: Int {
-        switch self {
-        case .hevcHigh, .hevc444: return 3
-        case .proResProxy, .proRes4444: return 1
-        }
-    }
-
     static var saved: CodecPreset {
         CodecPreset(rawValue: UserDefaults.standard.string(forKey: "MRDCodecPreset") ?? "") ?? .hevc444
     }

@@ -197,7 +197,7 @@ final class CaptureEncoder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     /// 用显式 `bps → bytes` 换算，避免手算 `bitrate / N` 时混淆 bit 与 byte。
     static func dataRateLimitBytes(
         bitrateBps: Int,
-        burstMultiplier: Double = 4.0,
+        burstMultiplier: Double,
         windowSeconds: Double = 0.5
     ) -> Int {
         guard bitrateBps > 0,
@@ -207,6 +207,35 @@ final class CaptureEncoder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         }
         let bytes = (Double(bitrateBps) * burstMultiplier / 8.0) * windowSeconds
         return max(Int(bytes.rounded()), 1)
+    }
+
+    /// 运行期改码率时要写到 VT 会话上的那组属性（纯值，便于单测核对）。
+    struct BitrateUpdate: Equatable {
+        let averageBitRateBps: Int
+        let dataRateLimitBytes: Int
+        let dataRateLimitWindowSeconds: Double
+        let maxKeyFrameIntervalFrames: Int
+        let maxKeyFrameIntervalDurationSeconds: Int
+    }
+
+    /// 把目标码率 / 突发系数 / GOP 换算成 VT 属性值；参数非法返回 nil。
+    static func bitrateUpdate(
+        bps: Int,
+        burstMultiplier: Double,
+        keyFrameIntervalSeconds: Int,
+        fps: Double
+    ) -> BitrateUpdate? {
+        guard bps > 0, keyFrameIntervalSeconds > 0 else { return nil }
+        let fpsInt = max(Int((fps.isFinite ? fps : Double(Config.targetFPS)).rounded()), 1)
+        let burstBytes = dataRateLimitBytes(bitrateBps: bps, burstMultiplier: burstMultiplier, windowSeconds: 0.5)
+        guard burstBytes > 0 else { return nil }
+        return BitrateUpdate(
+            averageBitRateBps: bps,
+            dataRateLimitBytes: burstBytes,
+            dataRateLimitWindowSeconds: 0.5,
+            maxKeyFrameIntervalFrames: fpsInt * keyFrameIntervalSeconds,
+            maxKeyFrameIntervalDurationSeconds: keyFrameIntervalSeconds
+        )
     }
 
     /// 提交侧积压上限：同时在编码器里（已提交未回调）的帧数。
@@ -320,7 +349,8 @@ final class CaptureEncoder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
                preferredDisplayID: CGDirectDisplayID? = nil,
                targetFPS: Double? = nil,
                constantFPS: Bool = false,
-               wideGamut: Bool = false) async throws {
+               wideGamut: Bool = false,
+               linkPreset: LinkPreset = .local) async throws {
         activeCodec = codec
         self.wideGamut = wideGamut
         MRDLog.log("capture: requesting SCShareableContent (可能弹屏幕录制授权)")
@@ -382,7 +412,8 @@ final class CaptureEncoder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
                                                   displayID: display.displayID,
                                                   codec: codec,
                                                   targetFPS: targetFPS,
-                                                  wideGamut: wideGamut)
+                                                  wideGamut: wideGamut,
+                                                  linkPreset: linkPreset)
         session = resources.session
         metalConverter = resources.converter
         pixelBufferPool = resources.pool
@@ -442,7 +473,8 @@ final class CaptureEncoder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
                      codec: CodecPreset,
                      targetFPS: Double?,
                      constantFPS: Bool,
-                     wideGamut: Bool) async throws -> Bool {
+                     wideGamut: Bool,
+                     linkPreset: LinkPreset) async throws -> Bool {
         lock.lock()
         let currentStream = stream
         let isRunning = _running
@@ -461,7 +493,8 @@ final class CaptureEncoder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
                                                   displayID: displayID,
                                                   codec: codec,
                                                   targetFPS: targetFPS,
-                                                  wideGamut: wideGamut)
+                                                  wideGamut: wideGamut,
+                                                  linkPreset: linkPreset)
         let newConfig = makeStreamConfiguration(width: newWidth,
                                                 height: newHeight,
                                                 effectiveFPS: resources.effectiveFPS,
@@ -639,6 +672,78 @@ final class CaptureEncoder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         }
     }
 
+    /// 运行期在现有 VTCompressionSession 上改码率 / DataRateLimits / GOP，不重建管线。
+    /// 调用方在 captureStateQueue 上调用；内部用 `queue.sync` 包住 VT 调用与 session 读取（与 reconfigure 一致）。
+    /// 仅以 `AverageBitRate` 成功为准：成功则更新 `bitrate` 并请求下一帧强制 IDR，失败返回 false。
+    @discardableResult
+    func applyBitrate(bps: Int, burstMultiplier: Double, keyFrameIntervalSeconds: Int) -> Bool {
+        queue.sync {
+            guard let session else { return false }
+            guard let update = Self.bitrateUpdate(
+                bps: bps,
+                burstMultiplier: burstMultiplier,
+                keyFrameIntervalSeconds: keyFrameIntervalSeconds,
+                fps: effectiveFPS
+            ) else { return false }
+
+            let status = VTSessionSetProperty(
+                session,
+                key: kVTCompressionPropertyKey_AverageBitRate as CFString,
+                value: NSNumber(value: update.averageBitRateBps) as CFTypeRef
+            )
+            guard status == noErr else {
+                NSLog("[VT] applyBitrate AverageBitRate failed: %d", status)
+                return false
+            }
+            let limitsStatus = VTSessionSetProperty(
+                session,
+                key: kVTCompressionPropertyKey_DataRateLimits as CFString,
+                value: [
+                    NSNumber(value: update.dataRateLimitBytes),
+                    NSNumber(value: update.dataRateLimitWindowSeconds)
+                ] as CFArray
+            )
+            if limitsStatus != noErr {
+                NSLog("[VT] applyBitrate DataRateLimits failed: %d", limitsStatus)
+            }
+            let intervalStatus = VTSessionSetProperty(
+                session,
+                key: kVTCompressionPropertyKey_MaxKeyFrameInterval as CFString,
+                value: NSNumber(value: update.maxKeyFrameIntervalFrames) as CFTypeRef
+            )
+            if intervalStatus != noErr {
+                NSLog("[VT] applyBitrate MaxKeyFrameInterval failed: %d", intervalStatus)
+            }
+            let durationStatus = VTSessionSetProperty(
+                session,
+                key: kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration as CFString,
+                value: NSNumber(value: update.maxKeyFrameIntervalDurationSeconds) as CFTypeRef
+            )
+            if durationStatus != noErr {
+                NSLog("[VT] applyBitrate MaxKeyFrameIntervalDuration failed: %d", durationStatus)
+            }
+            bitrate = bps
+            requestKeyframe()
+            MRDLog.log("encoder: applyBitrate \(bps / 1_000_000)Mbps burst=\(burstMultiplier)x gop=\(keyFrameIntervalSeconds)s")
+            return true
+        }
+    }
+
+    /// 按链路预设重算码率与 GOP 并运行期应用到当前编码器（不改分辨率/帧率，不重建管线）。
+    /// 先用预设的 maxFPS 夹住当前帧率再算码率，否则从高刷屏直接切到 wan 会按未限帧的 fps 算出高一档码率。
+    @discardableResult
+    func applyLinkPreset(_ preset: LinkPreset) -> Bool {
+        let bps = LinkPreset.runtimeBitrate(
+            preset: preset,
+            width: captureWidth,
+            height: captureHeight,
+            effectiveFPS: effectiveFPS,
+            codec: activeCodec
+        )
+        let gop = preset.resolvedKeyFrameIntervalSeconds(codec: activeCodec)
+        return applyBitrate(bps: bps, burstMultiplier: preset.burstMultiplier, keyFrameIntervalSeconds: gop)
+    }
+
     /// 有新的主控端接入 / 主控端检测到丢包时调用，下一帧强制 IDR
     func requestKeyframe() {
         lock.lock()
@@ -675,7 +780,8 @@ final class CaptureEncoder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
                                        displayID: CGDirectDisplayID,
                                        codec: CodecPreset,
                                        targetFPS: Double?,
-                                       wideGamut: Bool) throws -> EncoderResources {
+                                       wideGamut: Bool,
+                                       linkPreset: LinkPreset) throws -> EncoderResources {
         // 不设置 EnableLowLatencyRateControl：该选项会把编码器路由到 hevc.rtvc（实测 4K ~18.5ms/帧），
         // 关闭后走更快的 ave.hevc（实测 4K ~14.5ms/帧），配合 RealTime=true 与 AllowFrameReordering=false 同样即时出帧。
         let encoderSpec: [CFString: Any] = [
@@ -708,13 +814,20 @@ final class CaptureEncoder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         ]
 
         let refresh = CGDisplayCopyDisplayMode(displayID)?.refreshRate ?? 60
-        let resolvedFPS = Self.resolvedTargetFPS(displayRefreshRate: refresh, preferredMaxFPS: targetFPS)
+        let effectivePreferredFPS = LinkPreset.cappedPreferredFPS(
+            preferredMaxFPS: targetFPS,
+            presetMaxFPS: linkPreset.maxFPS
+        )
+        let resolvedFPS = Self.resolvedTargetFPS(displayRefreshRate: refresh, preferredMaxFPS: effectivePreferredFPS)
         let fpsInt = Int(resolvedFPS.rounded())
-        let pixelRate = Double(width * height) * resolvedFPS
-        let computed = Int(min(max(pixelRate * codec.bitsPerPixel,
-                                   Double(Config.minBitrate)),
-                               Double(Config.maxBitrate)))
-        MRDLog.log("encoder: \(codec.title) bitrate=\(computed / 1_000_000)Mbps for \(width)x\(height)@\(fpsInt)")
+        let computed = LinkPreset.resolvedBitrate(
+            preset: linkPreset,
+            width: width,
+            height: height,
+            fps: resolvedFPS,
+            codec: codec
+        )
+        MRDLog.log("encoder: \(codec.title) bitrate=\(computed / 1_000_000)Mbps for \(width)x\(height)@\(fpsInt) [\(linkPreset.title)预设]")
 
         let codecType = codec.cmCodecType
 
@@ -769,12 +882,12 @@ final class CaptureEncoder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
             // 同理：profile 设不上去就说明这个档位根本编不出预期码流，直接失败让上层报错
             try require(kVTCompressionPropertyKey_ProfileLevel, profileLevel)
 
-            let keyIntervalSeconds = codec.keyFrameIntervalSeconds
+            let keyIntervalSeconds = linkPreset.resolvedKeyFrameIntervalSeconds(codec: codec)
             set(kVTCompressionPropertyKey_MaxKeyFrameInterval, NSNumber(value: fpsInt * keyIntervalSeconds))
             set(kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, NSNumber(value: keyIntervalSeconds))
             set(kVTCompressionPropertyKey_AverageBitRate, NSNumber(value: computed))
-            // DataRateLimits 语义是 [字节数, 秒数]，按 0.5 秒窗口允许 4× 突发（避免滚屏/IDR 瞬间被压糊）
-            let burstBytes = Self.dataRateLimitBytes(bitrateBps: computed, burstMultiplier: 4.0, windowSeconds: 0.5)
+            // DataRateLimits 语义是 [字节数, 秒数]，按 0.5 秒窗口允许预设突发（local 4×，wifi 2×，wan 1.5×）
+            let burstBytes = Self.dataRateLimitBytes(bitrateBps: computed, burstMultiplier: linkPreset.burstMultiplier, windowSeconds: 0.5)
             set(kVTCompressionPropertyKey_DataRateLimits,
                 [NSNumber(value: burstBytes), NSNumber(value: 0.5)] as CFArray)
             set(kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, kCFBooleanTrue)
