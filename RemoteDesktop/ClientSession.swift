@@ -125,6 +125,7 @@ final class ClientSession: @unchecked Sendable {
 
     var onStats: ((StreamStats) -> Void)?
     var onConnected: ((String) -> Void)?
+    var onAuthenticatedPeer: ((String) -> Void)?
     var onDisconnected: ((String?) -> Void)?
     var onReconnecting: ((String) -> Void)?
     var onCursorShape: ((NSCursor?) -> Void)?
@@ -264,10 +265,16 @@ final class ClientSession: @unchecked Sendable {
     }
 
     static let maxReconnectAttempts = 3
+    static let postLoginMaxReconnectAttempts = 8
 
-    static func reconnectDelaySeconds(attempt: Int, maxAttempts: Int = maxReconnectAttempts) -> TimeInterval? {
+    static func reconnectDelaySeconds(
+        attempt: Int,
+        maxAttempts: Int = maxReconnectAttempts,
+        postLoginHandoff: Bool = false
+    ) -> TimeInterval? {
         guard maxAttempts > 0, attempt >= 1, attempt <= maxAttempts else { return nil }
-        return pow(2.0, Double(attempt - 1))
+        let delay = pow(2.0, Double(attempt - 1))
+        return postLoginHandoff ? min(2.0, delay) : delay
     }
 
     static func shouldAutoReconnect(
@@ -282,6 +289,7 @@ final class ClientSession: @unchecked Sendable {
 
     private var reconnectTarget: ReconnectTarget?
     private var reconnectAttempts = 0
+    private var postLoginHandoffPending = false
     private var userInitiatedDisconnect = false
     private var fatalAuthFailure = false
     private var receivedFirstFrame = false
@@ -443,6 +451,7 @@ final class ClientSession: @unchecked Sendable {
             self.userInitiatedDisconnect = true
             self.reconnectTarget = nil
             self.reconnectAttempts = 0
+            self.postLoginHandoffPending = false
             self.wakeTimer?.cancel()
             self.wakeTimer = nil
             self.pendingHostFallback = nil
@@ -452,20 +461,29 @@ final class ClientSession: @unchecked Sendable {
 
     private func finish(_ message: String?) {
         pendingHostFallback = nil
+        let isPostLogin = postLoginHandoffPending
+        let maxAttempts = isPostLogin ? Self.postLoginMaxReconnectAttempts : Self.maxReconnectAttempts
         if let message,
            Self.shouldAutoReconnect(
                userInitiatedDisconnect: userInitiatedDisconnect,
                fatalAuthFailure: fatalAuthFailure,
                hasReconnectTarget: reconnectTarget != nil,
-               attempt: reconnectAttempts
+               attempt: reconnectAttempts,
+               maxAttempts: maxAttempts
            ),
            reconnectTarget != nil {
             reconnectAttempts += 1
             let attempt = reconnectAttempts
-            if let delay = Self.reconnectDelaySeconds(attempt: attempt) {
+            if let delay = Self.reconnectDelaySeconds(
+                attempt: attempt,
+                maxAttempts: maxAttempts,
+                postLoginHandoff: isPostLogin
+            ) {
                 teardown()
-                MRDLog.log("client: unexpected disconnect (\(message)), scheduling reconnect \(attempt)/\(Self.maxReconnectAttempts) in \(Int(delay))s")
-                let statusText = "连接已断开，\(Int(delay)) 秒后自动重连（\(attempt)/\(Self.maxReconnectAttempts)）…"
+                MRDLog.log("client: unexpected disconnect (\(message)), scheduling reconnect \(attempt)/\(maxAttempts) in \(Int(delay))s (postLogin=\(isPostLogin))")
+                let statusText = isPostLogin
+                    ? "Windows 正在进入桌面，\(Int(delay)) 秒后自动重连（\(attempt)/\(maxAttempts)）…"
+                    : "连接已断开，\(Int(delay)) 秒后自动重连（\(attempt)/\(maxAttempts)）…"
                 DispatchQueue.main.async {
                     self.mainAwaitingKeyframe = true
                     self.displayLayer?.sampleBufferRenderer.flush()
@@ -866,9 +884,14 @@ final class ClientSession: @unchecked Sendable {
             // 这里统一切主线程赋值 + 回调，避免视图挂载时读到半更新的状态。
             if let secure = message.secureDesktop {
                 MRDLog.log("client: hello secureDesktop=\(secure)")
+                if !secure {
+                    postLoginHandoffPending = false
+                }
                 DispatchQueue.main.async { [weak self] in
                     self?.onSecureDesktop?(secure)
                 }
+            } else {
+                postLoginHandoffPending = false
             }
             DispatchQueue.main.async { [weak self] in
                 guard let self, let embedded = message.cursorInVideo,
@@ -911,6 +934,10 @@ final class ClientSession: @unchecked Sendable {
         case Msg.loginResult:
             let ok = message.loginOk ?? false
             let error = message.loginError
+            if ok {
+                postLoginHandoffPending = true
+                reconnectAttempts = 0
+            }
             MRDLog.log("client: loginResult ok=\(ok) error=\(error ?? "-")")
             DispatchQueue.main.async { [weak self] in
                 self?.onLoginResult?(ok, error)
@@ -1519,10 +1546,14 @@ final class ClientSession: @unchecked Sendable {
         }
 
         let finalEncryption = message.useEncryption ?? negotiatedEncryption
+        let authenticatedPeerID = AuthCrypto.peerID(for: hostPub)
         activeSessionToken = token
         activeSessionKey = sessionKey
         activeUseEncryption = finalEncryption
         authPhase = .authenticated
+        DispatchQueue.main.async { [weak self] in
+            self?.onAuthenticatedPeer?(authenticatedPeerID)
+        }
 
         if finalEncryption {
             controlSendCipher = SessionAESGCMCipher(sessionKey: sessionKey, channel: "CTRL", isHost: false)

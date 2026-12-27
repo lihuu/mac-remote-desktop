@@ -806,3 +806,97 @@ struct AuthorizedStreamSession: Sendable {
     let peerID: String
     let deviceName: String
 }
+
+// MARK: - Windows 远程登录凭据保存（macOS 钥匙串）
+
+struct SavedWindowsCredential: Codable, Equatable, Sendable {
+    var user: String
+    var password: String
+    var domain: String
+    var autoLogin: Bool
+}
+
+protocol WindowsCredentialStoring: Sendable {
+    func load(for peerKey: String) -> SavedWindowsCredential?
+    func save(_ credential: SavedWindowsCredential, for peerKey: String)
+    func delete(for peerKey: String)
+}
+
+final class InMemoryWindowsCredentialStore: WindowsCredentialStoring, @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [String: SavedWindowsCredential] = [:]
+
+    func load(for peerKey: String) -> SavedWindowsCredential? {
+        lock.lock()
+        defer { lock.unlock() }
+        return items[peerKey]
+    }
+
+    func save(_ credential: SavedWindowsCredential, for peerKey: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        items[peerKey] = credential
+    }
+
+    func delete(for peerKey: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        items.removeValue(forKey: peerKey)
+    }
+}
+
+final class KeychainWindowsCredentialStore: WindowsCredentialStoring, @unchecked Sendable {
+    private let service: String
+
+    init(service: String = "com.macrd.remotedesktop.winlogin") {
+        self.service = service
+    }
+
+    func load(for peerKey: String) -> SavedWindowsCredential? {
+        guard !peerKey.isEmpty else { return nil }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: peerKey,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        guard status == errSecSuccess, let data = result as? Data else {
+            return nil
+        }
+        return try? JSONDecoder().decode(SavedWindowsCredential.self, from: data)
+    }
+
+    func save(_ credential: SavedWindowsCredential, for peerKey: String) {
+        guard !peerKey.isEmpty,
+              let data = try? JSONEncoder().encode(credential) else { return }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: peerKey,
+        ]
+        let attributes: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+        ]
+        let updateStatus = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        if updateStatus == errSecItemNotFound {
+            var addQuery = query
+            addQuery[kSecValueData as String] = data
+            addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            _ = SecItemAdd(addQuery as CFDictionary, nil)
+        }
+    }
+
+    func delete(for peerKey: String) {
+        guard !peerKey.isEmpty else { return }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: peerKey,
+        ]
+        _ = SecItemDelete(query as CFDictionary)
+    }
+}

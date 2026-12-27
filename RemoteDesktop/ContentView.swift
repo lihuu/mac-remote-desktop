@@ -564,6 +564,8 @@ private struct StreamingView: View {
     @State private var loginUser = ""
     @State private var loginPassword = ""
     @State private var loginDomain = ""
+    @State private var rememberLogin = true
+    @State private var autoLoginWindows = false
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
@@ -583,46 +585,80 @@ private struct StreamingView: View {
                 .zIndex(0)
             }
 
-            // 被控端停在 Windows 登录界面：在这里输入账号密码完成登录
+            // 被控端停在 Windows 登录/锁屏界面：支持钥匙串保存凭据与一键/自动登录
             if app.clientLoginRequired {
                 VStack(spacing: 12) {
-                    Text("登录 Windows")
+                    Text(app.clientLoginInFlight ? "正在登录 Windows…" : "登录 Windows")
                         .font(.headline)
-                    Text("被控端停在登录界面，账号密码只经过加密控制通道")
+                    Text("凭据仅经加密控制通道发送至 Windows 官方登录组件")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
-                    TextField("账号", text: $loginUser)
+                    TextField("账号（本机用户名或邮箱）", text: $loginUser)
                         .textFieldStyle(.roundedBorder)
                     SecureField("密码", text: $loginPassword)
                         .textFieldStyle(.roundedBorder)
                     TextField("域（本机账号留空）", text: $loginDomain)
                         .textFieldStyle(.roundedBorder)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Toggle("记住账号密码（存于 macOS 钥匙串）", isOn: $rememberLogin)
+                            .onChange(of: rememberLogin) { _, newValue in
+                                if !newValue { autoLoginWindows = false }
+                            }
+                        Toggle("下次遇到登录界面自动登录", isOn: $autoLoginWindows)
+                            .disabled(!rememberLogin)
+                    }
+                    .font(.caption)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
                     if let error = app.clientLoginError {
                         Text(error)
                             .font(.caption)
                             .foregroundStyle(.red)
                             .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    Button {
-                        app.submitClientLogin(user: loginUser,
-                                              password: loginPassword,
-                                              domain: loginDomain)
-                    } label: {
-                        if app.clientLoginInFlight {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Text("登录")
+
+                    HStack(spacing: 10) {
+                        if app.clientSavedLogin != nil {
+                            Button("清除已存凭据") {
+                                app.clearSavedClientLogin()
+                                loginPassword = ""
+                                autoLoginWindows = false
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(app.clientLoginInFlight)
                         }
+
+                        Button {
+                            app.submitClientLogin(
+                                user: loginUser,
+                                password: loginPassword,
+                                domain: loginDomain,
+                                remember: rememberLogin,
+                                autoLogin: rememberLogin && autoLoginWindows
+                            )
+                        } label: {
+                            if app.clientLoginInFlight {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Text(app.clientSavedLogin != nil ? "一键登录" : "登录")
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(app.clientLoginInFlight || loginUser.isEmpty || loginPassword.isEmpty)
                     }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(app.clientLoginInFlight || loginUser.isEmpty || loginPassword.isEmpty)
                 }
                 .padding(20)
-                .frame(width: 320)
+                .frame(width: 340)
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .shadow(radius: 24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                 .zIndex(20)
+                .onAppear { syncLoginFieldsFromSaved() }
+                .onChange(of: app.clientSavedLogin) { _, _ in syncLoginFieldsFromSaved() }
             }
 
             if app.fileTransfer.isDraggingOver {
@@ -730,6 +766,15 @@ private struct StreamingView: View {
             .allowsHitTesting(app.fileTransfer.isTransferring || app.fileTransfer.resultMessage != nil)
             .zIndex(20)
         }
+    }
+
+    private func syncLoginFieldsFromSaved() {
+        guard let saved = app.clientSavedLogin else { return }
+        loginUser = saved.user
+        loginPassword = saved.password
+        loginDomain = saved.domain
+        rememberLogin = true
+        autoLoginWindows = saved.autoLogin
     }
 }
 

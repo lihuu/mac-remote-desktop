@@ -2701,4 +2701,84 @@ final class MacRemoteDesktopTests: XCTestCase {
         m4.y = 0.8
         XCTAssertEqual(coalescer.enqueueMove(m4, nowNanos: 8_000_000, minIntervalNanos: interval), .sendNow)
     }
+
+    func testPostLoginReconnectDelaysCapAtTwoSecondsUpToEightAttempts() {
+        XCTAssertEqual(
+            ClientSession.reconnectDelaySeconds(attempt: 1, maxAttempts: ClientSession.postLoginMaxReconnectAttempts, postLoginHandoff: true),
+            1.0
+        )
+        XCTAssertEqual(
+            ClientSession.reconnectDelaySeconds(attempt: 2, maxAttempts: ClientSession.postLoginMaxReconnectAttempts, postLoginHandoff: true),
+            2.0
+        )
+        XCTAssertEqual(
+            ClientSession.reconnectDelaySeconds(attempt: 8, maxAttempts: ClientSession.postLoginMaxReconnectAttempts, postLoginHandoff: true),
+            2.0
+        )
+        XCTAssertNil(
+            ClientSession.reconnectDelaySeconds(attempt: 9, maxAttempts: ClientSession.postLoginMaxReconnectAttempts, postLoginHandoff: true)
+        )
+    }
+
+    @MainActor
+    func testWindowsCredentialSaveAutoLoginAndClearLifecycle() {
+        let suiteName = "com.macrd.wincred.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let credStore = InMemoryWindowsCredentialStore()
+        let vdc = VirtualDisplayController(
+            store: DisplayPreferencesStore(defaults: defaults),
+            displayManager: MockVirtualDisplayManager(),
+            launchManager: MockLaunchAtLoginManager(),
+            autoActivateIfConfigured: false
+        )
+        let app = AppState(
+            virtualDisplay: vdc,
+            tuningStore: StreamTuningStore(defaults: defaults),
+            windowsCredentialStore: credStore,
+            securityPreferences: SecurityPreferencesStore(defaults: defaults),
+            enableSideEffects: false
+        )
+
+        // 1. 首次遇到 Windows 登录界面：无已存凭据，不自动触发
+        app.handleSecureDesktopState(true, peerKey: "win-peer-1")
+        XCTAssertTrue(app.clientLoginRequired)
+        XCTAssertNil(app.clientSavedLogin)
+        XCTAssertFalse(app.clientLoginInFlight)
+
+        // 2. 提交登录并开启保存 + 自动登录；失败时不覆盖钥匙串
+        app.submitClientLogin(user: "lihu", password: "wrong", domain: "", remember: true, autoLogin: true)
+        XCTAssertTrue(app.clientLoginInFlight)
+        app.handleClientLoginResult(ok: false, error: "密码不正确")
+        XCTAssertFalse(app.clientLoginInFlight)
+        XCTAssertEqual(app.clientLoginError, "密码不正确")
+        XCTAssertNil(credStore.load(for: "win-peer-1"))
+
+        // 3. 正确密码登录成功：凭据落盘保存且关闭登录弹窗
+        app.submitClientLogin(user: "lihu", password: "correct", domain: "", remember: true, autoLogin: true)
+        app.handleClientLoginResult(ok: true, error: nil)
+        XCTAssertFalse(app.clientLoginRequired)
+        XCTAssertEqual(
+            credStore.load(for: "win-peer-1"),
+            SavedWindowsCredential(user: "lihu", password: "correct", domain: "", autoLogin: true)
+        )
+
+        // 4. 下次再遇到安全桌面：自动加载并触发一次自动登录
+        app.handleSecureDesktopState(false)
+        app.handleSecureDesktopState(true, peerKey: "win-peer-1")
+        XCTAssertTrue(app.clientLoginInFlight)
+        XCTAssertEqual(app.clientSavedLogin?.user, "lihu")
+
+        // 5. 自动登录若失败，不再循环重试；用户可清除已存凭据
+        app.handleClientLoginResult(ok: false, error: "密码已修改")
+        XCTAssertFalse(app.clientLoginInFlight)
+        app.handleSecureDesktopState(true, peerKey: "win-peer-1")
+        XCTAssertFalse(app.clientLoginInFlight)
+
+        app.clearSavedClientLogin()
+        XCTAssertNil(credStore.load(for: "win-peer-1"))
+        XCTAssertNil(app.clientSavedLogin)
+    }
 }

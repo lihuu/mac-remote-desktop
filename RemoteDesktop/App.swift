@@ -896,6 +896,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
     @Published var clientLoginRequired = false
     @Published var clientLoginError: String?
     @Published var clientLoginInFlight = false
+    @Published var clientSavedLogin: SavedWindowsCredential?
+    @Published var clientLoginPeerKey: String?
 
     @Published var constantFPS: Bool
     @Published var captureSystemHotkeys: Bool
@@ -926,8 +928,11 @@ final class AppState: ObservableObject, @unchecked Sendable {
     private let identityStore: DeviceIdentityStoring
     private let trustedPeerStore: TrustedPeerStoring
     private let pairingCodeStore: PairingCodeStoring
+    private let windowsCredentialStore: WindowsCredentialStoring
     private var securityPreferences: SecurityPreferencesStore
     private let encryptTransportBox: BoolStateBox
+    private var clientLoginAutoTriggered = false
+    private var pendingLoginSave: (peerKey: String, credential: SavedWindowsCredential?)?
     private lazy var approvalWindowController = PairingApprovalWindowController()
     private lazy var trustedPeersWindowController = TrustedPeersWindowController()
     private var pairingCodeClearTimer: Timer?
@@ -975,6 +980,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 identityStore: InMemoryDeviceIdentityStore(),
                 trustedPeerStore: InMemoryTrustedPeerStore(),
                 pairingCodeStore: InMemoryPairingCodeStore(),
+                windowsCredentialStore: InMemoryWindowsCredentialStore(),
                 securityPreferences: SecurityPreferencesStore(defaults: defaults),
                 enableSideEffects: false
             )
@@ -989,6 +995,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         identityStore: DeviceIdentityStoring? = nil,
         trustedPeerStore: TrustedPeerStoring? = nil,
         pairingCodeStore: PairingCodeStoring? = nil,
+        windowsCredentialStore: WindowsCredentialStoring? = nil,
         securityPreferences: SecurityPreferencesStore? = nil,
         enableSideEffects: Bool = true
     ) {
@@ -996,6 +1003,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         let resolvedIdentity = identityStore ?? (useInMemorySecurity ? InMemoryDeviceIdentityStore() : FileDeviceIdentityStore())
         let resolvedTrustedPeers = trustedPeerStore ?? (useInMemorySecurity ? InMemoryTrustedPeerStore() : FileTrustedPeerStore())
         let resolvedPairingCodes = pairingCodeStore ?? (useInMemorySecurity ? InMemoryPairingCodeStore() : FilePairingCodeStore())
+        let resolvedWinCreds = windowsCredentialStore ?? (useInMemorySecurity ? InMemoryWindowsCredentialStore() : KeychainWindowsCredentialStore())
         let resolvedSecurityPrefs = securityPreferences ?? SecurityPreferencesStore()
 
         self.virtualDisplay = virtualDisplay
@@ -1003,6 +1011,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
         self.identityStore = resolvedIdentity
         self.trustedPeerStore = resolvedTrustedPeers
         self.pairingCodeStore = resolvedPairingCodes
+        self.windowsCredentialStore = resolvedWinCreds
         self.securityPreferences = resolvedSecurityPrefs
         self.encryptTransport = resolvedSecurityPrefs.encryptTransport
         self.encryptTransportBox = BoolStateBox(resolvedSecurityPrefs.encryptTransport)
@@ -1440,6 +1449,10 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 self.clientLoginRequired = false
                 self.clientLoginError = nil
                 self.clientLoginInFlight = false
+                self.clientSavedLogin = nil
+                self.clientLoginPeerKey = nil
+                self.clientLoginAutoTriggered = false
+                self.pendingLoginSave = nil
                 if let message { self.errorText = message }
                 if self.mode == .client, self.activeClient != nil, self.browser == nil {
                     self.startDiscovery()
@@ -1459,21 +1472,21 @@ final class AppState: ObservableObject, @unchecked Sendable {
                 self?.clientPairingError = errorMsg
             }
         }
+        session.onAuthenticatedPeer = { [weak self] peerID in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.clientLoginPeerKey = peerID
+                self.clientSavedLogin = self.windowsCredentialStore.load(for: peerID)
+            }
+        }
         session.onSecureDesktop = { [weak self] needed in
             Task { @MainActor [weak self] in
-                self?.clientLoginRequired = needed
-                if needed { self?.clientLoginError = nil }
+                self?.handleSecureDesktopState(needed)
             }
         }
         session.onLoginResult = { [weak self] ok, error in
             Task { @MainActor [weak self] in
-                self?.clientLoginInFlight = false
-                if ok {
-                    self?.clientLoginRequired = false
-                    self?.clientLoginError = nil
-                } else {
-                    self?.clientLoginError = error ?? "登录失败"
-                }
+                self?.handleClientLoginResult(ok: ok, error: error)
             }
         }
         session.onTrustedPeersChanged = { [weak self] in
@@ -1485,12 +1498,99 @@ final class AppState: ObservableObject, @unchecked Sendable {
         startDiscovery()
     }
 
-    /// 登录界面：把账号密码交给被控端做交互式登录（不注入安全桌面）。
-    func submitClientLogin(user: String, password: String, domain: String) {
-        guard let session = activeClient else { return }
+    private var resolvedLoginPeerKey: String? {
+        if let key = clientLoginPeerKey, !key.isEmpty { return key }
+        if let host = connectedTo, !host.isEmpty { return host }
+        if let host = connectingTo, !host.isEmpty { return host }
+        return nil
+    }
+
+    func handleSecureDesktopState(_ needed: Bool, peerKey: String? = nil) {
+        if let peerKey, !peerKey.isEmpty {
+            clientLoginPeerKey = peerKey
+        }
+        clientLoginRequired = needed
+        if !needed {
+            clientLoginInFlight = false
+            clientLoginError = nil
+            clientLoginAutoTriggered = false
+            return
+        }
+        clientLoginError = nil
+        guard let key = resolvedLoginPeerKey else {
+            clientSavedLogin = nil
+            return
+        }
+        let saved = windowsCredentialStore.load(for: key)
+        clientSavedLogin = saved
+        if let saved, saved.autoLogin, !clientLoginAutoTriggered {
+            clientLoginAutoTriggered = true
+            submitClientLogin(
+                user: saved.user,
+                password: saved.password,
+                domain: saved.domain,
+                remember: true,
+                autoLogin: true
+            )
+        }
+    }
+
+    func handleClientLoginResult(ok: Bool, error: String?) {
+        clientLoginInFlight = false
+        let saveIntent = pendingLoginSave
+        pendingLoginSave = nil
+        if ok {
+            if let saveIntent {
+                if let credential = saveIntent.credential {
+                    windowsCredentialStore.save(credential, for: saveIntent.peerKey)
+                    clientSavedLogin = credential
+                } else {
+                    windowsCredentialStore.delete(for: saveIntent.peerKey)
+                    clientSavedLogin = nil
+                }
+            }
+            clientLoginRequired = false
+            clientLoginError = nil
+        } else {
+            clientLoginError = error ?? "登录失败"
+        }
+    }
+
+    /// 登录界面：把账号密码交给被控端由 Credential Provider 完成官方交互式登录。
+    func submitClientLogin(
+        user: String,
+        password: String,
+        domain: String,
+        remember: Bool = true,
+        autoLogin: Bool = false
+    ) {
+        if let key = resolvedLoginPeerKey {
+            if remember {
+                pendingLoginSave = (
+                    peerKey: key,
+                    credential: SavedWindowsCredential(
+                        user: user,
+                        password: password,
+                        domain: domain,
+                        autoLogin: autoLogin
+                    )
+                )
+            } else {
+                windowsCredentialStore.delete(for: key)
+                clientSavedLogin = nil
+                pendingLoginSave = (peerKey: key, credential: nil)
+            }
+        }
         clientLoginInFlight = true
         clientLoginError = nil
-        session.submitLogin(user: user, password: password, domain: domain)
+        activeClient?.submitLogin(user: user, password: password, domain: domain)
+    }
+
+    func clearSavedClientLogin() {
+        guard let key = resolvedLoginPeerKey else { return }
+        windowsCredentialStore.delete(for: key)
+        clientSavedLogin = nil
+        pendingLoginSave = nil
     }
 
     func setUncoalescedMouse(_ enabled: Bool) {
