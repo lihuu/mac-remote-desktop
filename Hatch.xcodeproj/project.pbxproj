@@ -10,6 +10,7 @@
 		1B23E8DB29A9D0899FC7C3B1 /* App.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F5CDA91635A17A1BAF0569C /* App.swift */; };
 		1E1C05D699567B0BB8A0C686 /* VideoRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02892AEFB5AC368F74389FFE /* VideoRenderer.swift */; };
 		29E13C0D68FDEA3D02BA96C4 /* PropertyAndInvariantTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0B63FA7B9F2C27129E3ECB42 /* PropertyAndInvariantTests.swift */; };
+		29F381FFE873B890350E5B58 /* OnboardingState.swift in Sources */ = {isa = PBXBuildFile; fileRef = B01170FB0BF2708E65521EDD /* OnboardingState.swift */; };
 		2AF3DD58C7DDF71DC3617D24 /* WireProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE2BA19DCB644D7AAD4C89B1 /* WireProtocol.swift */; };
 		30BA0AACCD7867BA6D105836 /* ClipboardSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3142975E10C84CEACDAA7EA1 /* ClipboardSync.swift */; };
 		31E78BFAD12C063DE12FB55D /* SecurityAuth.swift in Sources */ = {isa = PBXBuildFile; fileRef = 557E7B2CC999AF9870B97477 /* SecurityAuth.swift */; };
@@ -21,6 +22,8 @@
 		84F77EE4F08CA04D56DA013C /* FileTransfer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C7E9A341AA84E570DEF66D4 /* FileTransfer.swift */; };
 		98514CF6952AC99E44DA8ED3 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 00B775C6C43FD59F41609949 /* Assets.xcassets */; };
 		9BCB7FBD1FA606695CD858EA /* MacRemoteDesktopTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 998504DF67A33135CB8FDC71 /* MacRemoteDesktopTests.swift */; };
+		A067888E1D39EFA2D9B6B045 /* OnboardingAndPermissionCardTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DAE427041BABEB9EF897747D /* OnboardingAndPermissionCardTests.swift */; };
+		A5783168A51383C248B62E91 /* PermissionCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 55A1DCE83A6AE07A7EB709B4 /* PermissionCard.swift */; };
 		ACB5910261B4E545BA6B2A53 /* CursorShapeSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = BAE9B0E9DD1D49266F4B7C3D /* CursorShapeSync.swift */; };
 		C1C05568CAA39B00CC1B79C7 /* VirtualDisplayController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 45B5BBA30396F0C1E7708A30 /* VirtualDisplayController.swift */; };
 		DDD0008AC7D4E84DA6705D86 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 844DC6856AE4FC3BBCA77BCF /* ContentView.swift */; };
@@ -48,6 +51,7 @@
 		3142975E10C84CEACDAA7EA1 /* ClipboardSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardSync.swift; sourceTree = "<group>"; };
 		45B5BBA30396F0C1E7708A30 /* VirtualDisplayController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VirtualDisplayController.swift; sourceTree = "<group>"; };
 		557E7B2CC999AF9870B97477 /* SecurityAuth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SecurityAuth.swift; sourceTree = "<group>"; };
+		55A1DCE83A6AE07A7EB709B4 /* PermissionCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PermissionCard.swift; sourceTree = "<group>"; };
 		804DAD948D873CFCF792874A /* Hatch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Hatch.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		844DC6856AE4FC3BBCA77BCF /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		8C7E9A341AA84E570DEF66D4 /* FileTransfer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileTransfer.swift; sourceTree = "<group>"; };
@@ -55,9 +59,11 @@
 		998504DF67A33135CB8FDC71 /* MacRemoteDesktopTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacRemoteDesktopTests.swift; sourceTree = "<group>"; };
 		A3CBC197C0F2728C3D3D7AC6 /* ClientSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClientSession.swift; sourceTree = "<group>"; };
 		A8D36ABB33544D7FA6BEAB16 /* VirtualDisplay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VirtualDisplay.swift; sourceTree = "<group>"; };
+		B01170FB0BF2708E65521EDD /* OnboardingState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingState.swift; sourceTree = "<group>"; };
 		BAE9B0E9DD1D49266F4B7C3D /* CursorShapeSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CursorShapeSync.swift; sourceTree = "<group>"; };
 		BC3D41D16A6DC86449FEE4ED /* VirtualDisplayConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VirtualDisplayConfig.swift; sourceTree = "<group>"; };
 		D6A3299D710A5BF4B5468F28 /* CaptureEncoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureEncoder.swift; sourceTree = "<group>"; };
+		DAE427041BABEB9EF897747D /* OnboardingAndPermissionCardTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingAndPermissionCardTests.swift; sourceTree = "<group>"; };
 		FE2BA19DCB644D7AAD4C89B1 /* WireProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WireProtocol.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -75,6 +81,7 @@
 			isa = PBXGroup;
 			children = (
 				998504DF67A33135CB8FDC71 /* MacRemoteDesktopTests.swift */,
+				DAE427041BABEB9EF897747D /* OnboardingAndPermissionCardTests.swift */,
 				0B63FA7B9F2C27129E3ECB42 /* PropertyAndInvariantTests.swift */,
 			);
 			path = MacRemoteDesktopTests;
@@ -103,6 +110,8 @@
 				8C7E9A341AA84E570DEF66D4 /* FileTransfer.swift */,
 				01EF0CCB3199D798F6252C3A /* HostSession.swift */,
 				069B2C814EC4D1DDAF80EC23 /* Info.plist */,
+				B01170FB0BF2708E65521EDD /* OnboardingState.swift */,
+				55A1DCE83A6AE07A7EB709B4 /* PermissionCard.swift */,
 				557E7B2CC999AF9870B97477 /* SecurityAuth.swift */,
 				02892AEFB5AC368F74389FFE /* VideoRenderer.swift */,
 				A8D36ABB33544D7FA6BEAB16 /* VirtualDisplay.swift */,
@@ -206,6 +215,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				9BCB7FBD1FA606695CD858EA /* MacRemoteDesktopTests.swift in Sources */,
+				A067888E1D39EFA2D9B6B045 /* OnboardingAndPermissionCardTests.swift in Sources */,
 				29E13C0D68FDEA3D02BA96C4 /* PropertyAndInvariantTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -223,6 +233,8 @@
 				ACB5910261B4E545BA6B2A53 /* CursorShapeSync.swift in Sources */,
 				84F77EE4F08CA04D56DA013C /* FileTransfer.swift in Sources */,
 				435064A07521CA61D52282CC /* HostSession.swift in Sources */,
+				29F381FFE873B890350E5B58 /* OnboardingState.swift in Sources */,
+				A5783168A51383C248B62E91 /* PermissionCard.swift in Sources */,
 				31E78BFAD12C063DE12FB55D /* SecurityAuth.swift in Sources */,
 				1E1C05D699567B0BB8A0C686 /* VideoRenderer.swift in Sources */,
 				8411B05B731236E3A5818B8F /* VirtualDisplay.swift in Sources */,

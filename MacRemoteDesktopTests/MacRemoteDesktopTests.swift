@@ -2781,4 +2781,107 @@ final class MacRemoteDesktopTests: XCTestCase {
         XCTAssertNil(credStore.load(for: "win-peer-1"))
         XCTAssertNil(app.clientSavedLogin)
     }
+
+    // MARK: - M1-b 首次运行标记（OnboardingStateStore）
+
+    func testOnboardingStateStoreKeysAndPersistence() {
+        let suiteName = "com.macrd.onboarding.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        XCTAssertEqual(OnboardingStateStore.Keys.hasCompletedFirstRun, "MRDOnboarding.hasCompletedFirstRun")
+        XCTAssertEqual(OnboardingStateStore.Keys.permissionCardCollapsed, "MRDOnboarding.permissionCardCollapsed")
+
+        let store = OnboardingStateStore(defaults: defaults)
+        XCTAssertTrue(store.isFirstRun)
+        XCTAssertFalse(store.hasCompletedFirstRun)
+        XCTAssertFalse(store.permissionCardCollapsed)
+
+        store.markFirstRunCompleted()
+        store.permissionCardCollapsed = true
+        XCTAssertFalse(store.isFirstRun)
+        XCTAssertTrue(store.hasCompletedFirstRun)
+
+        // 新实例从同一 UserDefaults 读回持久化状态
+        let reloaded = OnboardingStateStore(defaults: defaults)
+        XCTAssertFalse(reloaded.isFirstRun)
+        XCTAssertTrue(reloaded.hasCompletedFirstRun)
+        XCTAssertTrue(reloaded.permissionCardCollapsed)
+
+        // isFirstRun 反向写入同步 hasCompletedFirstRun
+        reloaded.isFirstRun = true
+        XCTAssertFalse(defaults.bool(forKey: OnboardingStateStore.Keys.hasCompletedFirstRun))
+        XCTAssertTrue(OnboardingStateStore(defaults: defaults).isFirstRun)
+    }
+
+    func testOnboardingStateStoreShouldPersistDefaultsOnlyOutsideXCTest() {
+        XCTAssertFalse(OnboardingStateStore.shouldPersistDefaults(env: ["XCTestConfigurationFilePath": "/tmp/x.xctestconfiguration"]))
+        XCTAssertTrue(OnboardingStateStore.shouldPersistDefaults(env: [:]))
+        XCTAssertTrue(OnboardingStateStore.shouldPersistDefaults(env: ["MRD_MODE": "host"]))
+    }
+
+    func testOnboardingStateStoreIsLazyUnderTestHost() {
+        // 测试进程内一定带着 XCTestConfigurationFilePath：默认构造必须退化为内存存储，不碰标准域
+        let standard = UserDefaults.standard
+        let beforeCompleted = standard.object(forKey: OnboardingStateStore.Keys.hasCompletedFirstRun)
+        let beforeCollapsed = standard.object(forKey: OnboardingStateStore.Keys.permissionCardCollapsed)
+
+        let store = OnboardingStateStore()
+        store.markFirstRunCompleted()
+        store.permissionCardCollapsed = true
+        XCTAssertFalse(store.isFirstRun)
+        XCTAssertTrue(store.permissionCardCollapsed)
+
+        XCTAssertEqual(standard.object(forKey: OnboardingStateStore.Keys.hasCompletedFirstRun) as? Bool, beforeCompleted as? Bool)
+        XCTAssertEqual(standard.object(forKey: OnboardingStateStore.Keys.permissionCardCollapsed) as? Bool, beforeCollapsed as? Bool)
+
+        // 内存存储每次新建都是全新状态
+        let another = OnboardingStateStore()
+        XCTAssertTrue(another.isFirstRun)
+        XCTAssertFalse(another.permissionCardCollapsed)
+    }
+
+    @MainActor
+    func testAppStateOnboardingStateRoundTripsThroughStore() {
+        let suiteName = "com.macrd.onboarding.appstate.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        func makeApp(_ store: OnboardingStateStore) -> AppState {
+            let vdc = VirtualDisplayController(
+                store: DisplayPreferencesStore(defaults: defaults),
+                displayManager: MockVirtualDisplayManager(),
+                launchManager: MockLaunchAtLoginManager(),
+                autoActivateIfConfigured: false
+            )
+            return AppState(
+                virtualDisplay: vdc,
+                tuningStore: StreamTuningStore(defaults: defaults),
+                identityStore: InMemoryDeviceIdentityStore(),
+                trustedPeerStore: InMemoryTrustedPeerStore(),
+                pairingCodeStore: InMemoryPairingCodeStore(),
+                windowsCredentialStore: InMemoryWindowsCredentialStore(),
+                securityPreferences: SecurityPreferencesStore(defaults: defaults),
+                onboardingStore: store,
+                enableSideEffects: false
+            )
+        }
+
+        let app = makeApp(OnboardingStateStore(defaults: defaults))
+        XCTAssertTrue(app.isFirstRun)
+        XCTAssertFalse(app.permissionCardCollapsed)
+
+        app.permissionCardCollapsed = true
+        app.markFirstRunCompleted()
+        XCTAssertFalse(app.isFirstRun)
+        XCTAssertTrue(defaults.bool(forKey: OnboardingStateStore.Keys.hasCompletedFirstRun))
+        XCTAssertTrue(defaults.bool(forKey: OnboardingStateStore.Keys.permissionCardCollapsed))
+
+        // 重启：同一 suite 新 AppState 读回折叠与首次运行状态
+        let relaunched = makeApp(OnboardingStateStore(defaults: defaults))
+        XCTAssertFalse(relaunched.isFirstRun)
+        XCTAssertTrue(relaunched.permissionCardCollapsed)
+    }
 }

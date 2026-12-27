@@ -49,32 +49,123 @@ private struct HomeView: View {
                     .foregroundStyle(.secondary)
             }
 
-            HStack(spacing: 24) {
-                ModeCard(title: "被控端",
-                         subtitle: "共享本机的屏幕与键鼠",
-                         icon: "display",
-                         tint: .blue) {
-                    app.beginHost()
+            VStack(spacing: 20) {
+                HStack(spacing: 24) {
+                    ModeCard(title: "被控端",
+                             subtitle: "共享本机的屏幕与键鼠",
+                             icon: "display",
+                             tint: .blue) {
+                        app.beginHost()
+                    }
+
+                    ModeCard(title: "主控端",
+                             subtitle: "搜索并控制局域网内的 Mac / Windows",
+                             icon: "rectangle.on.rectangle",
+                             tint: .green) {
+                        app.beginClient()
+                    }
                 }
 
-                ModeCard(title: "主控端",
-                         subtitle: "搜索并控制局域网内的 Mac / Windows",
-                         icon: "rectangle.on.rectangle",
-                         tint: .green) {
-                    app.beginClient()
-                }
+                // 权限引导卡片：常驻在模式卡片下方，实时状态 + 一键跳转系统设置
+                PermissionCardView()
             }
 
-            VStack(spacing: 6) {
-                Label("首次运行需要在 系统设置 → 隐私与安全性 中授权「屏幕录制」和「辅助功能」",
-                      systemImage: "lock.shield")
-                Label("建议两台机器处于同一 5GHz/6GHz Wi-Fi 或有线局域网",
-                      systemImage: "wifi.router")
-            }
-            .font(.footnote)
-            .foregroundStyle(.secondary)
+            Label("建议两台机器处于同一 5GHz/6GHz Wi-Fi 或有线局域网",
+                  systemImage: "wifi.router")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
         }
         .padding(48)
+        .onAppear { app.markFirstRunCompleted() }
+    }
+}
+
+// MARK: - 权限引导卡片（M1-a）
+
+private struct PermissionCardView: View {
+    @EnvironmentObject private var app: AppState
+
+    var body: some View {
+        Group {
+            if app.permissionCardLayout == .collapsed {
+                Button {
+                    app.setPermissionCardCollapsed(false)
+                } label: {
+                    Text("权限已就绪 ✓")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("点击展开权限状态")
+            } else {
+                expandedCard
+            }
+        }
+        .frame(width: 544)
+    }
+
+    private var expandedCard: some View {
+        VStack(spacing: 0) {
+            PermissionCardRow(
+                granted: app.screenRecordingGranted,
+                title: "让另一台电脑看到这块屏幕",
+                subtitle: "屏幕录制"
+            ) {
+                app.requestScreenRecordingPermission()
+            }
+            Divider().opacity(0.5)
+            PermissionCardRow(
+                granted: app.accessibilityGranted,
+                title: "让另一台电脑能点你的鼠标、打你的键盘",
+                subtitle: "辅助功能"
+            ) {
+                app.requestAccessibilityPermission()
+            }
+        }
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color(nsColor: .controlBackgroundColor))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+                )
+        )
+    }
+}
+
+private struct PermissionCardRow: View {
+    let granted: Bool
+    let title: String
+    let subtitle: String
+    let action: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: granted ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                .font(.system(size: 16))
+                .foregroundStyle(granted ? Color.green : Color.orange)
+                .frame(width: 16)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold))
+                Text(subtitle)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer(minLength: 8)
+
+            if !granted {
+                Button("去授权") { action() }
+                    .controlSize(.small)
+                    .buttonStyle(.bordered)
+            }
+        }
+        .frame(height: 44)
     }
 }
 

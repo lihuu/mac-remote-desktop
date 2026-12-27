@@ -914,6 +914,19 @@ final class AppState: ObservableObject, @unchecked Sendable {
     @Published var muteHostAudio: Bool
     @Published var hotkeyTapActive: Bool = false
     @Published var clientAccessibilityTrusted: Bool = true
+    /// M1-b：是否为首次运行（首次引导尚未完成）。由 `OnboardingStateStore` 持久化。
+    @Published private(set) var isFirstRun: Bool
+    /// M1-b：权限引导卡片折叠状态；写入时同步持久化，供 M1-a 首页卡片使用。
+    @Published var permissionCardCollapsed: Bool {
+        didSet {
+            guard permissionCardCollapsed != oldValue else { return }
+            onboardingStore.permissionCardCollapsed = permissionCardCollapsed
+        }
+    }
+    /// M1-a：权限引导卡片的实时数据源。初值取自注入的 PermissionChecking，
+    /// 每次 App 激活 / 授权弹窗返回都重新查询。不复用 clientAccessibilityTrusted（它初值是 true）。
+    @Published private(set) var screenRecordingGranted: Bool
+    @Published private(set) var accessibilityGranted: Bool
     @Published var fileTransfer = FileTransferState()
     @Published var encryptTransport: Bool
     @Published var trustedPeers: [TrustedPeerRecord] = []
@@ -925,6 +938,9 @@ final class AppState: ObservableObject, @unchecked Sendable {
 
     let virtualDisplay: VirtualDisplayController
     private let tuningStore: StreamTuningStore
+    private let onboardingStore: OnboardingStateStore
+    private let permissionChecker: PermissionChecking
+    private let activationToken = NotificationTokenBox()
     private let identityStore: DeviceIdentityStoring
     private let trustedPeerStore: TrustedPeerStoring
     private let pairingCodeStore: PairingCodeStoring
@@ -997,9 +1013,14 @@ final class AppState: ObservableObject, @unchecked Sendable {
         pairingCodeStore: PairingCodeStoring? = nil,
         windowsCredentialStore: WindowsCredentialStoring? = nil,
         securityPreferences: SecurityPreferencesStore? = nil,
+        onboardingStore: OnboardingStateStore? = nil,
+        permissionChecker: PermissionChecking? = nil,
         enableSideEffects: Bool = true
     ) {
         let useInMemorySecurity = !enableSideEffects || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        let resolvedOnboarding = onboardingStore ?? OnboardingStateStore(forceInMemory: !enableSideEffects)
+        // 测试宿主 / 无副作用环境用 NoOp：不查真实 TCC、不弹权限框
+        let resolvedPermissions = permissionChecker ?? (useInMemorySecurity ? NoOpPermissionChecker() : SystemPermissionChecker())
         let resolvedIdentity = identityStore ?? (useInMemorySecurity ? InMemoryDeviceIdentityStore() : FileDeviceIdentityStore())
         let resolvedTrustedPeers = trustedPeerStore ?? (useInMemorySecurity ? InMemoryTrustedPeerStore() : FileTrustedPeerStore())
         let resolvedPairingCodes = pairingCodeStore ?? (useInMemorySecurity ? InMemoryPairingCodeStore() : FilePairingCodeStore())
@@ -1008,6 +1029,8 @@ final class AppState: ObservableObject, @unchecked Sendable {
 
         self.virtualDisplay = virtualDisplay
         self.tuningStore = tuningStore
+        self.onboardingStore = resolvedOnboarding
+        self.permissionChecker = resolvedPermissions
         self.identityStore = resolvedIdentity
         self.trustedPeerStore = resolvedTrustedPeers
         self.pairingCodeStore = resolvedPairingCodes
@@ -1024,6 +1047,19 @@ final class AppState: ObservableObject, @unchecked Sendable {
         self.audioMuted = tuningStore.audioMuted
         self.showStreamToolbar = tuningStore.showStreamToolbar
         self.muteHostAudio = tuningStore.muteHostAudio
+        self.isFirstRun = resolvedOnboarding.isFirstRun
+        let screenGranted = resolvedPermissions.screenRecordingGranted()
+        let axGranted = resolvedPermissions.accessibilityTrusted()
+        self.screenRecordingGranted = screenGranted
+        self.accessibilityGranted = axGranted
+        let initiallyReady = screenGranted && axGranted
+        if let explicit = resolvedOnboarding.permissionCardCollapsedExplicit {
+            self.permissionCardCollapsed = explicit
+        } else {
+            // 首次两项都已授权 → 直接折叠成一行并写回，不留一次多余的展开
+            self.permissionCardCollapsed = initiallyReady
+            if initiallyReady { resolvedOnboarding.permissionCardCollapsed = true }
+        }
         self.enableSideEffects = enableSideEffects
         self.snapshotBox.set(virtualDisplay.activeDisplaySnapshot)
         self.localFingerprint = resolvedIdentity.fingerprint()
@@ -1035,6 +1071,70 @@ final class AppState: ObservableObject, @unchecked Sendable {
         virtualDisplay.onDisplayAvailabilityChanged = { [weak self] in
             self?.syncPersistentDisplaySnapshot(notifyHost: true)
         }
+        // M1-a：回到 App 时重新查询权限（在系统设置里授权后回到 App 立刻变 ✅，无需重启）
+        if enableSideEffects {
+            let token = NotificationCenter.default.addObserver(
+                forName: NSApplication.didBecomeActiveNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.refreshPermissions()
+                }
+            }
+            activationToken.store(token)
+        }
+    }
+
+    /// 标记首次引导已完成，并在本次会话内同步状态。
+    func markFirstRunCompleted() {
+        onboardingStore.markFirstRunCompleted()
+        isFirstRun = false
+    }
+
+    // MARK: 权限引导卡片（M1-a）
+
+    var permissionsReady: Bool { screenRecordingGranted && accessibilityGranted }
+
+    /// 两项都授权且折叠过 → 单行「权限已就绪 ✓」；权限被收回时自动回到展开态
+    var permissionCardLayout: PermissionCardLayout {
+        PermissionCardLayout.resolve(isReady: permissionsReady, userCollapsed: permissionCardCollapsed)
+    }
+
+    /// 重新查询两项权限的实时状态（App 激活、授权弹窗返回、被控端轮询到授权时调用）
+    func refreshPermissions() {
+        let screen = permissionChecker.screenRecordingGranted()
+        let ax = permissionChecker.accessibilityTrusted()
+        let wasReady = permissionsReady
+        if screenRecordingGranted != screen { screenRecordingGranted = screen }
+        if accessibilityGranted != ax { accessibilityGranted = ax }
+        guard permissionsReady, !wasReady else { return }
+        // 两项都通过 → 自动折叠成一行（didSet 会持久化）
+        setPermissionCardCollapsed(true)
+    }
+
+    func setPermissionCardCollapsed(_ collapsed: Bool) {
+        if permissionCardCollapsed != collapsed { permissionCardCollapsed = collapsed }
+    }
+
+    /// 卡片「去授权」——屏幕录制：首次弹系统授权框，之后系统不会再弹，改为跳设置深链
+    func requestScreenRecordingPermission() {
+        if onboardingStore.screenRecordingPromptRequested {
+            permissionChecker.openSettings(.screenRecording)
+        } else {
+            onboardingStore.screenRecordingPromptRequested = true
+            permissionChecker.requestScreenRecording()
+        }
+        refreshPermissions()
+    }
+
+    /// 卡片「去授权」——辅助功能：带 prompt 调用系统 API，并把用户送到设置页
+    func requestAccessibilityPermission() {
+        let granted = permissionChecker.requestAccessibility()
+        if !granted {
+            permissionChecker.openSettings(.accessibility)
+        }
+        refreshPermissions()
     }
 
     private func syncPersistentDisplaySnapshot(notifyHost: Bool) {
@@ -1130,6 +1230,7 @@ final class AppState: ObservableObject, @unchecked Sendable {
             timer.invalidate()
             Task { @MainActor [weak self] in
                 self?.permissionTimer = nil
+                self?.refreshPermissions()
                 self?.retryHost()
             }
         }
