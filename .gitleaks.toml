@@ -1,0 +1,3 @@
+# 跨语言认证向量是固定测试数据（故意公开的 shared_secret/session_key），不是真实凭据。
+[allowlist]
+paths = ['''docs/protocol/vectors/''']
