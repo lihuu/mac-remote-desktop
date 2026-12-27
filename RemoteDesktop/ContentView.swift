@@ -156,6 +156,8 @@ private struct PermissionCardRow: View {
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }
+            .accessibilityElement(children: .combine)
+            .accessibilityValue(granted ? "已授权" : "未授权")
 
             Spacer(minLength: 8)
 
@@ -163,6 +165,7 @@ private struct PermissionCardRow: View {
                 Button("去授权") { action() }
                     .controlSize(.small)
                     .buttonStyle(.bordered)
+                    .accessibilityLabel("去授权\(subtitle)")
             }
         }
         .frame(height: 44)
