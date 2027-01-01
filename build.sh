@@ -9,15 +9,30 @@ if [ -f .build.local ]; then
   source .build.local
 fi
 
+# 只接受未过期的证书：过期的 Apple Development 证书会让 TCC 校验 designated requirement
+# 失败（授权后 CGPreflightScreenCaptureAccess 仍返回 false），必须跳过。
+valid_identity() {
+  security find-certificate -c "$1" -p 2>/dev/null | openssl x509 -noout -checkend 0 >/dev/null 2>&1
+}
 IDENTITY="${MRD_SIGN_IDENTITY:-}"
 if [ -z "$IDENTITY" ]; then
-  IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null \
-    | sed -nE 's/.*"((Apple Development|Developer ID Application): [^"]+)".*/\1/p' \
-    | head -n 1 || true)"
+  while IFS= read -r cand; do
+    [ -z "$cand" ] && continue
+    if valid_identity "$cand"; then IDENTITY="$cand"; break; fi
+  done < <(security find-identity -v -p codesigning 2>/dev/null \
+    | sed -nE 's/.*"((Apple Development|Developer ID Application): [^"]+)".*/\1/p')
+fi
+if [ -z "$IDENTITY" ]; then
+  # 无付费账号时退到本机自签证书（CN 固定，DR = certificate root = H"<sha1>"，跨重编译稳定）
+  while IFS= read -r cand; do
+    [ -z "$cand" ] && continue
+    if valid_identity "$cand"; then IDENTITY="$cand"; break; fi
+  done < <(security find-identity -v -p codesigning 2>/dev/null \
+    | sed -nE 's/.*"([^"]+)".*/\1/p')
 fi
 if [ -z "$IDENTITY" ]; then
   IDENTITY="-"
-  echo "⚠️ 未检测到有效的 Apple 签名证书，回退到 ad-hoc 签名 (-)"
+  echo "⚠️ 未检测到未过期的签名证书，回退到 ad-hoc 签名 (-)"
 fi
 
 xcodebuild -project Hatch.xcodeproj -scheme Hatch \
