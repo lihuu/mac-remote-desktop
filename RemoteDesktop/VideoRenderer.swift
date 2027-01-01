@@ -144,10 +144,25 @@ final class SystemHotkeyCapture {
     /// 杜绝焦点切换瞬间或切空间时误截其他应用/窗口的快捷键。
     var shouldInterceptNow: (() -> Bool)?
 
+    /// macOS IOKit 设备相关左右修饰键位（CGEventFlags 与 NSEvent.ModifierFlags 共用同一低位布局）
+    static let leftControlDeviceMask: UInt64  = 0x0000_0001
+    static let leftShiftDeviceMask: UInt64    = 0x0000_0002
+    static let rightShiftDeviceMask: UInt64   = 0x0000_0004
+    static let leftCommandDeviceMask: UInt64  = 0x0000_0008
+    static let rightCommandDeviceMask: UInt64 = 0x0000_0010
+    static let leftOptionDeviceMask: UInt64   = 0x0000_0020
+    static let rightOptionDeviceMask: UInt64  = 0x0000_0040
+    static let rightControlDeviceMask: UInt64 = 0x0000_2000
+    static let deviceDependentModifierMask: UInt64 = 0x0000_207F
+
+    /// 需要在 CGEventTap 阶段提前接管的独立修饰键（目前：右 Command = 54）
+    static let specialModifierKeyCodes: Set<UInt16> = [54]
+
     private var machPort: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
     private var active = false
     private var interceptedKeyCodes: Set<UInt16> = []
+    private var interceptedModifierKeyCodes: Set<UInt16> = []
     private var localEscapeSwallowed = false
 
     var isRunning: Bool {
@@ -195,6 +210,22 @@ final class SystemHotkeyCapture {
         return false
     }
 
+    static func shouldInterceptSpecialModifierKey(keyCode: UInt16) -> Bool {
+        specialModifierKeyCodes.contains(keyCode)
+    }
+
+    static func modifierDownState(keyCode: UInt16, flags: NSEvent.ModifierFlags) -> Bool {
+        let raw = UInt64(flags.rawValue)
+        if keyCode == 54 {
+            let cmdDeviceBits = leftCommandDeviceMask | rightCommandDeviceMask
+            if (raw & cmdDeviceBits) != 0 {
+                return (raw & rightCommandDeviceMask) != 0
+            }
+            return flags.contains(.command)
+        }
+        return false
+    }
+
     static func isLocalEscapeToggle(keyCode: UInt16, flags: NSEvent.ModifierFlags) -> Bool {
         let mods = flags.intersection([.command, .control, .option, .shift])
         return keyCode == 53 && mods == [.control, .option]
@@ -208,7 +239,21 @@ final class SystemHotkeyCapture {
         if cgFlags.contains(.maskControl) { result.insert(.control) }
         if cgFlags.contains(.maskAlphaShift) { result.insert(.capsLock) }
         if cgFlags.contains(.maskSecondaryFn) { result.insert(.function) }
+        let deviceBits = UInt(cgFlags.rawValue & deviceDependentModifierMask)
+        if deviceBits != 0 {
+            result = NSEvent.ModifierFlags(rawValue: result.rawValue | deviceBits)
+        }
         return result
+    }
+
+    private func applyingInterceptedModifiers(to mods: NSEvent.ModifierFlags) -> NSEvent.ModifierFlags {
+        guard !interceptedModifierKeyCodes.isEmpty else { return mods }
+        var raw = mods.rawValue
+        if interceptedModifierKeyCodes.contains(54) {
+            raw |= NSEvent.ModifierFlags.command.rawValue
+            raw |= UInt(Self.rightCommandDeviceMask)
+        }
+        return NSEvent.ModifierFlags(rawValue: raw)
     }
 
     private var tapLocationLabel = "none"
@@ -245,7 +290,9 @@ final class SystemHotkeyCapture {
         }
         let listenAccess = CGPreflightListenEventAccess()
 
-        let mask = (1 << CGEventType.keyDown.rawValue) | (1 << CGEventType.keyUp.rawValue)
+        let mask = (1 << CGEventType.keyDown.rawValue)
+            | (1 << CGEventType.keyUp.rawValue)
+            | (1 << CGEventType.flagsChanged.rawValue)
         let refcon = Unmanaged.passUnretained(self).toOpaque()
         let callback: CGEventTapCallBack = { _, type, event, refcon in
             guard let refcon else { return Unmanaged.passUnretained(event) }
@@ -296,6 +343,13 @@ final class SystemHotkeyCapture {
             let held = interceptedKeyCodes.sorted()
             interceptedKeyCodes.removeAll()
             for code in held {
+                emit(keyCode: code, down: false, flags: [])
+            }
+        }
+        if !interceptedModifierKeyCodes.isEmpty {
+            let heldMods = interceptedModifierKeyCodes.sorted()
+            interceptedModifierKeyCodes.removeAll()
+            for code in heldMods {
                 emit(keyCode: code, down: false, flags: [])
             }
         }
@@ -353,6 +407,22 @@ final class SystemHotkeyCapture {
             return false
         }
 
+        if type == .flagsChanged {
+            guard Self.shouldInterceptSpecialModifierKey(keyCode: keyCode) else {
+                return false
+            }
+            let down = Self.modifierDownState(keyCode: keyCode, flags: mods)
+            if down {
+                interceptedModifierKeyCodes.insert(keyCode)
+            } else {
+                interceptedModifierKeyCodes.remove(keyCode)
+            }
+            let emittedMods = applyingInterceptedModifiers(to: mods)
+            MRDLog.log("hotkey: intercept modifier keyCode=\(keyCode) down=\(down) mods=0x\(String(emittedMods.rawValue, radix: 16)) via \(tapLocationLabel)")
+            emit(keyCode: keyCode, down: down, flags: emittedMods)
+            return true
+        }
+
         if Self.isLocalEscapeToggle(keyCode: keyCode, flags: mods) {
             if type == .keyDown {
                 MRDLog.log("hotkey: local escape toggle pressed")
@@ -371,18 +441,22 @@ final class SystemHotkeyCapture {
             return true
         }
 
+        let effectiveMods = applyingInterceptedModifiers(to: mods)
+
         if type == .keyDown {
-            guard Self.shouldInterceptSystemHotkey(keyCode: keyCode, flags: mods) else {
+            let shouldIntercept = !interceptedModifierKeyCodes.isEmpty
+                || Self.shouldInterceptSystemHotkey(keyCode: keyCode, flags: effectiveMods)
+            guard shouldIntercept else {
                 return false
             }
-            MRDLog.log("hotkey: intercept down keyCode=\(keyCode) mods=0x\(String(mods.rawValue, radix: 16)) via \(tapLocationLabel)")
+            MRDLog.log("hotkey: intercept down keyCode=\(keyCode) mods=0x\(String(effectiveMods.rawValue, radix: 16)) via \(tapLocationLabel)")
             interceptedKeyCodes.insert(keyCode)
-            emit(keyCode: keyCode, down: true, flags: mods)
+            emit(keyCode: keyCode, down: true, flags: effectiveMods)
             return true
         }
 
         if type == .keyUp, interceptedKeyCodes.remove(keyCode) != nil {
-            emit(keyCode: keyCode, down: false, flags: mods)
+            emit(keyCode: keyCode, down: false, flags: effectiveMods)
             return true
         }
 

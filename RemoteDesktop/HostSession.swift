@@ -2817,7 +2817,9 @@ final class InputInjector {
         }
     }
 
-    private static func cgFlags(from raw: UInt64) -> CGEventFlags {
+    static let deviceDependentModifierMask: UInt64 = 0x0000_207F
+
+    static func cgFlags(from raw: UInt64) -> CGEventFlags {
         let flags = NSEvent.ModifierFlags(rawValue: UInt(raw))
         var result: CGEventFlags = []
         if flags.contains(.shift) { result.insert(.maskShift) }
@@ -2826,6 +2828,10 @@ final class InputInjector {
         if flags.contains(.command) { result.insert(.maskCommand) }
         if flags.contains(.capsLock) { result.insert(.maskAlphaShift) }
         if flags.contains(.function) { result.insert(.maskSecondaryFn) }
+        let deviceBits = raw & deviceDependentModifierMask
+        if deviceBits != 0 {
+            result = CGEventFlags(rawValue: result.rawValue | deviceBits)
+        }
         return result
     }
 }

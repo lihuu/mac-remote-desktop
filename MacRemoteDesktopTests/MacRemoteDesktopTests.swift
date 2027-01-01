@@ -815,6 +815,98 @@ final class MacRemoteDesktopTests: XCTestCase {
         XCTAssertEqual(sent.map(\.down), [true, false])
     }
 
+    func testSystemHotkeyCaptureInterceptsRightCommandAndPreservesDeviceBits() {
+        XCTAssertTrue(SystemHotkeyCapture.shouldInterceptSpecialModifierKey(keyCode: 54))
+        XCTAssertFalse(SystemHotkeyCapture.shouldInterceptSpecialModifierKey(keyCode: 55))
+        XCTAssertFalse(SystemHotkeyCapture.shouldInterceptSpecialModifierKey(keyCode: 56))
+        XCTAssertFalse(SystemHotkeyCapture.shouldInterceptSpecialModifierKey(keyCode: 58))
+        XCTAssertFalse(SystemHotkeyCapture.shouldInterceptSpecialModifierKey(keyCode: 59))
+
+        let rightCmdCG = CGEventFlags(rawValue: CGEventFlags.maskCommand.rawValue | SystemHotkeyCapture.rightCommandDeviceMask)
+        let rightCmdNS = SystemHotkeyCapture.modifierFlags(from: rightCmdCG)
+        XCTAssertTrue(rightCmdNS.contains(.command))
+        XCTAssertEqual(UInt64(rightCmdNS.rawValue) & SystemHotkeyCapture.rightCommandDeviceMask, SystemHotkeyCapture.rightCommandDeviceMask)
+
+        let injectedRightCmd = InputInjector.cgFlags(from: UInt64(rightCmdNS.rawValue))
+        XCTAssertTrue(injectedRightCmd.contains(.maskCommand))
+        XCTAssertEqual(injectedRightCmd.rawValue & SystemHotkeyCapture.rightCommandDeviceMask, SystemHotkeyCapture.rightCommandDeviceMask)
+
+        let leftCmdCG = CGEventFlags(rawValue: CGEventFlags.maskCommand.rawValue | SystemHotkeyCapture.leftCommandDeviceMask)
+        let leftCmdNS = SystemHotkeyCapture.modifierFlags(from: leftCmdCG)
+        let bothCmdNS = NSEvent.ModifierFlags(rawValue: leftCmdNS.rawValue | UInt(SystemHotkeyCapture.rightCommandDeviceMask))
+        XCTAssertTrue(SystemHotkeyCapture.modifierDownState(keyCode: 54, flags: bothCmdNS))
+        XCTAssertFalse(SystemHotkeyCapture.modifierDownState(keyCode: 54, flags: leftCmdNS))
+
+        let capture = SystemHotkeyCapture()
+        var sent: [ControlMessage] = []
+        capture.onHotkeyEvent = { sent.append($0) }
+        capture.shouldInterceptNow = { true }
+
+        // 左 Command 单独按不截（走常规 RemoteCanvasView 流程）
+        XCTAssertFalse(capture.processKeyEvent(
+            type: .flagsChanged,
+            keyCode: 55,
+            flags: leftCmdNS,
+            sourcePID: 123,
+            ignoreActiveFlag: true
+        ))
+        XCTAssertTrue(sent.isEmpty)
+
+        // 右 Command 按下 -> 拦截并透传 0x10 位
+        XCTAssertTrue(capture.processKeyEvent(
+            type: .flagsChanged,
+            keyCode: 54,
+            flags: rightCmdNS,
+            sourcePID: 123,
+            ignoreActiveFlag: true
+        ))
+        // 按住右 Command 再按 C（即使 WindowServer 未附带 .command 也补回 .command | 0x10）
+        XCTAssertTrue(capture.processKeyEvent(
+            type: .keyDown,
+            keyCode: 8,
+            flags: [],
+            sourcePID: 123,
+            ignoreActiveFlag: true
+        ))
+        XCTAssertTrue(capture.processKeyEvent(
+            type: .keyUp,
+            keyCode: 8,
+            flags: [],
+            sourcePID: 123,
+            ignoreActiveFlag: true
+        ))
+        // 松开右 Command（即便左 Command 仍按住也能准确判为松开）
+        XCTAssertTrue(capture.processKeyEvent(
+            type: .flagsChanged,
+            keyCode: 54,
+            flags: leftCmdNS,
+            sourcePID: 123,
+            ignoreActiveFlag: true
+        ))
+
+        XCTAssertEqual(sent.count, 4)
+        XCTAssertEqual(sent.map(\.keyCode), [54, 8, 8, 54])
+        XCTAssertEqual(sent.map(\.down), [true, true, false, false])
+        XCTAssertEqual((sent[0].flags ?? 0) & SystemHotkeyCapture.rightCommandDeviceMask, SystemHotkeyCapture.rightCommandDeviceMask)
+        XCTAssertTrue(NSEvent.ModifierFlags(rawValue: UInt(sent[1].flags ?? 0)).contains(.command))
+        XCTAssertEqual((sent[1].flags ?? 0) & SystemHotkeyCapture.rightCommandDeviceMask, SystemHotkeyCapture.rightCommandDeviceMask)
+        XCTAssertEqual((sent[3].flags ?? 0) & SystemHotkeyCapture.rightCommandDeviceMask, 0)
+        XCTAssertEqual((sent[3].flags ?? 0) & SystemHotkeyCapture.leftCommandDeviceMask, SystemHotkeyCapture.leftCommandDeviceMask)
+
+        // stop() 时若右 Command 仍按住，必须补发松键防止远端卡键
+        sent.removeAll()
+        XCTAssertTrue(capture.processKeyEvent(
+            type: .flagsChanged,
+            keyCode: 54,
+            flags: rightCmdNS,
+            sourcePID: 123,
+            ignoreActiveFlag: true
+        ))
+        capture.stop()
+        XCTAssertEqual(sent.map(\.keyCode), [54, 54])
+        XCTAssertEqual(sent.map(\.down), [true, false])
+    }
+
     func testCursorShapeControlMessageRoundTrip() throws {
         let samplePNG = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4])
         let snapshot = CursorShapeSnapshot(
