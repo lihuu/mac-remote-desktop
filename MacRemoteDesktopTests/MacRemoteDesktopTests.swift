@@ -817,6 +817,7 @@ final class MacRemoteDesktopTests: XCTestCase {
 
     func testSystemHotkeyCaptureInterceptsRightCommandAndPreservesDeviceBits() {
         XCTAssertTrue(SystemHotkeyCapture.shouldInterceptSpecialModifierKey(keyCode: 54))
+        XCTAssertTrue(SystemHotkeyCapture.shouldInterceptSpecialModifierKey(keyCode: 61))
         XCTAssertFalse(SystemHotkeyCapture.shouldInterceptSpecialModifierKey(keyCode: 55))
         XCTAssertFalse(SystemHotkeyCapture.shouldInterceptSpecialModifierKey(keyCode: 56))
         XCTAssertFalse(SystemHotkeyCapture.shouldInterceptSpecialModifierKey(keyCode: 58))
@@ -904,6 +905,92 @@ final class MacRemoteDesktopTests: XCTestCase {
         ))
         capture.stop()
         XCTAssertEqual(sent.map(\.keyCode), [54, 54])
+        XCTAssertEqual(sent.map(\.down), [true, false])
+    }
+
+    func testSystemHotkeyCaptureInterceptsRightOptionAndPreservesDeviceBits() {
+        let rightOptCG = CGEventFlags(rawValue: CGEventFlags.maskAlternate.rawValue | SystemHotkeyCapture.rightOptionDeviceMask)
+        let rightOptNS = SystemHotkeyCapture.modifierFlags(from: rightOptCG)
+        XCTAssertTrue(rightOptNS.contains(.option))
+        XCTAssertEqual(UInt64(rightOptNS.rawValue) & SystemHotkeyCapture.rightOptionDeviceMask, SystemHotkeyCapture.rightOptionDeviceMask)
+
+        let injectedRightOpt = InputInjector.cgFlags(from: UInt64(rightOptNS.rawValue))
+        XCTAssertTrue(injectedRightOpt.contains(.maskAlternate))
+        XCTAssertEqual(injectedRightOpt.rawValue & SystemHotkeyCapture.rightOptionDeviceMask, SystemHotkeyCapture.rightOptionDeviceMask)
+
+        let leftOptCG = CGEventFlags(rawValue: CGEventFlags.maskAlternate.rawValue | SystemHotkeyCapture.leftOptionDeviceMask)
+        let leftOptNS = SystemHotkeyCapture.modifierFlags(from: leftOptCG)
+        let bothOptNS = NSEvent.ModifierFlags(rawValue: leftOptNS.rawValue | UInt(SystemHotkeyCapture.rightOptionDeviceMask))
+        XCTAssertTrue(SystemHotkeyCapture.modifierDownState(keyCode: 61, flags: bothOptNS))
+        XCTAssertFalse(SystemHotkeyCapture.modifierDownState(keyCode: 61, flags: leftOptNS))
+
+        let capture = SystemHotkeyCapture()
+        var sent: [ControlMessage] = []
+        capture.onHotkeyEvent = { sent.append($0) }
+        capture.shouldInterceptNow = { true }
+
+        // 左 Option 单独按不拦
+        XCTAssertFalse(capture.processKeyEvent(
+            type: .flagsChanged,
+            keyCode: 58,
+            flags: leftOptNS,
+            sourcePID: 123,
+            ignoreActiveFlag: true
+        ))
+        XCTAssertTrue(sent.isEmpty)
+
+        // 右 Option 按下 -> 拦截并透传 0x40 位
+        XCTAssertTrue(capture.processKeyEvent(
+            type: .flagsChanged,
+            keyCode: 61,
+            flags: rightOptNS,
+            sourcePID: 123,
+            ignoreActiveFlag: true
+        ))
+        // 按住右 Option 再按 Space (49) -> 自动补回 .option | 0x40
+        XCTAssertTrue(capture.processKeyEvent(
+            type: .keyDown,
+            keyCode: 49,
+            flags: [],
+            sourcePID: 123,
+            ignoreActiveFlag: true
+        ))
+        XCTAssertTrue(capture.processKeyEvent(
+            type: .keyUp,
+            keyCode: 49,
+            flags: [],
+            sourcePID: 123,
+            ignoreActiveFlag: true
+        ))
+        // 松开右 Option（即使左 Option 仍按住也能准确判为松开）
+        XCTAssertTrue(capture.processKeyEvent(
+            type: .flagsChanged,
+            keyCode: 61,
+            flags: leftOptNS,
+            sourcePID: 123,
+            ignoreActiveFlag: true
+        ))
+
+        XCTAssertEqual(sent.count, 4)
+        XCTAssertEqual(sent.map(\.keyCode), [61, 49, 49, 61])
+        XCTAssertEqual(sent.map(\.down), [true, true, false, false])
+        XCTAssertEqual((sent[0].flags ?? 0) & SystemHotkeyCapture.rightOptionDeviceMask, SystemHotkeyCapture.rightOptionDeviceMask)
+        XCTAssertTrue(NSEvent.ModifierFlags(rawValue: UInt(sent[1].flags ?? 0)).contains(.option))
+        XCTAssertEqual((sent[1].flags ?? 0) & SystemHotkeyCapture.rightOptionDeviceMask, SystemHotkeyCapture.rightOptionDeviceMask)
+        XCTAssertEqual((sent[3].flags ?? 0) & SystemHotkeyCapture.rightOptionDeviceMask, 0)
+        XCTAssertEqual((sent[3].flags ?? 0) & SystemHotkeyCapture.leftOptionDeviceMask, SystemHotkeyCapture.leftOptionDeviceMask)
+
+        // stop() 时若右 Option 仍按住，必须补发松键
+        sent.removeAll()
+        XCTAssertTrue(capture.processKeyEvent(
+            type: .flagsChanged,
+            keyCode: 61,
+            flags: rightOptNS,
+            sourcePID: 123,
+            ignoreActiveFlag: true
+        ))
+        capture.stop()
+        XCTAssertEqual(sent.map(\.keyCode), [61, 61])
         XCTAssertEqual(sent.map(\.down), [true, false])
     }
 

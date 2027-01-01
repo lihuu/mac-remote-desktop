@@ -395,7 +395,7 @@ private struct MenuBarContentView: View {
             .disabled(clientOnlyDisabled)
             .help("静止画面每秒补发一帧，只为保留延迟采样；重复帧不会让画面更流畅，按刷新率补帧反而会挤掉真实画面变化")
             Toggle(
-                "接管系统快捷键（⌘Space / ⌘Tab / 右⌘）",
+                "接管系统快捷键（⌘Space / ⌘Tab / 右⌘ / 右⌥）",
                 isOn: Binding(
                     get: { app.captureSystemHotkeys },
                     set: { app.setCaptureSystemHotkeys($0) }

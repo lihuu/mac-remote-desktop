@@ -155,8 +155,8 @@ final class SystemHotkeyCapture {
     static let rightControlDeviceMask: UInt64 = 0x0000_2000
     static let deviceDependentModifierMask: UInt64 = 0x0000_207F
 
-    /// 需要在 CGEventTap 阶段提前接管的独立修饰键（目前：右 Command = 54）
-    static let specialModifierKeyCodes: Set<UInt16> = [54]
+    /// 需要在 CGEventTap 阶段提前接管的独立修饰键（右 Command = 54，右 Option = 61）
+    static let specialModifierKeyCodes: Set<UInt16> = [54, 61]
 
     private var machPort: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
@@ -216,14 +216,22 @@ final class SystemHotkeyCapture {
 
     static func modifierDownState(keyCode: UInt16, flags: NSEvent.ModifierFlags) -> Bool {
         let raw = UInt64(flags.rawValue)
-        if keyCode == 54 {
+        switch keyCode {
+        case 54:
             let cmdDeviceBits = leftCommandDeviceMask | rightCommandDeviceMask
             if (raw & cmdDeviceBits) != 0 {
                 return (raw & rightCommandDeviceMask) != 0
             }
             return flags.contains(.command)
+        case 61:
+            let optDeviceBits = leftOptionDeviceMask | rightOptionDeviceMask
+            if (raw & optDeviceBits) != 0 {
+                return (raw & rightOptionDeviceMask) != 0
+            }
+            return flags.contains(.option)
+        default:
+            return false
         }
-        return false
     }
 
     static func isLocalEscapeToggle(keyCode: UInt16, flags: NSEvent.ModifierFlags) -> Bool {
@@ -252,6 +260,10 @@ final class SystemHotkeyCapture {
         if interceptedModifierKeyCodes.contains(54) {
             raw |= NSEvent.ModifierFlags.command.rawValue
             raw |= UInt(Self.rightCommandDeviceMask)
+        }
+        if interceptedModifierKeyCodes.contains(61) {
+            raw |= NSEvent.ModifierFlags.option.rawValue
+            raw |= UInt(Self.rightOptionDeviceMask)
         }
         return NSEvent.ModifierFlags(rawValue: raw)
     }
